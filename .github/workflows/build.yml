@@ -1,4 +1,4 @@
-name: OPPO A56 Source Build v4
+name: OPPO A56 SukiSU Nova Build v5
 
 on:
   workflow_dispatch:
@@ -46,19 +46,14 @@ jobs:
           BRANCH=oppo/mt6833_s_12.1_a56
           MOD=https://github.com/oppo-source/android_kernel_modules_oppo_mt6833
           REFS=$(git ls-remote --heads "$MOD" "refs/heads/$BRANCH")
-          if [ -n "$REFS" ]; then
-            git clone --depth=1 -b "$BRANCH" "$MOD" source
-            echo "A56 modules branch" > report/modules-source.txt
-          else
-            git clone --depth=1 -b oppo/mtk_s_12.1 \
-              https://github.com/oppo-source/android_kernel_modules_oppo_mtk5g source
-            test "$(git -C source rev-parse HEAD)" = 54fff42cab40a479094cd3cc2c2ff32a8b5b0fce
-            echo "Fallback: previous common modules tree" > report/modules-source.txt
-          fi
+          test -n "$REFS"
+          git clone --depth=1 -b "$BRANCH" "$MOD" source
+          echo "A56 modules branch" > report/modules-source.txt
           git clone --depth=1 -b "$BRANCH" \
             https://github.com/oppo-source/android_kernel_oppo_mt6833 source/kernel-4.14
           git -C source/kernel-4.14 rev-parse HEAD > report/kernel_commit.txt
           git -C source rev-parse HEAD > report/modules_commit.txt
+          test "$(cat report/modules_commit.txt)" = 35425552014cd5e07e1b567f2b5d41965a3cc9bc
           test "$(cat report/kernel_commit.txt)" = 25270ebd4bdeb5f5ec338bbeb75821392fd0f032
           cd source/kernel-4.14
           head -n 8 Makefile | tee ../../report/kernel-version.txt
@@ -125,6 +120,37 @@ jobs:
           path: toolchains
           key: a56-clang-r383902-gcc49-v1
 
+      - name: Integrate SukiSU Nova source
+        run: |
+          cd source/kernel-4.14
+          git clone --branch main --single-branch \
+            https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          git -C KernelSU rev-parse HEAD | tee ../../report/sukisu_commit.txt
+          git -C KernelSU submodule update --init --recursive
+          test -f KernelSU/kernel/Kconfig
+          test -f KernelSU/kernel/Makefile || test -f KernelSU/kernel/Kbuild
+          test ! -e drivers/kernelsu
+          ln -s ../KernelSU/kernel drivers/kernelsu
+          grep -q '^config KSU$' drivers/kernelsu/Kconfig
+          if ! grep -Fq 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile; then
+            printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          fi
+          if ! grep -Fq 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig; then
+            python3 - <<'PYCODE'
+          from pathlib import Path
+          p = Path('drivers/Kconfig')
+          s = p.read_text()
+          i = s.rfind('endmenu')
+          if i < 0:
+              raise SystemExit('drivers/Kconfig: missing endmenu')
+          p.write_text(s[:i] + 'source "drivers/kernelsu/Kconfig"\n\n' + s[i:])
+          PYCODE
+          fi
+          git diff --check
+          git diff -- drivers/Makefile drivers/Kconfig > ../../report/sukisu-integration.patch
+          cp drivers/kernelsu/Kconfig ../../report/sukisu-Kconfig.txt
+          echo 'SukiSU Nova source integration prepared'
+
       - name: Configure kernel
         run: |
           clang --version | tee report/compiler.txt
@@ -134,6 +160,13 @@ jobs:
           cp ../../preflight/oppo-stock-module-cert.pem certs/
           scripts/config --file out/.config \
             --set-str SYSTEM_TRUSTED_KEYS "$PWD/certs/oppo-stock-module-cert.pem"
+          scripts/config --file out/.config \
+            --enable KSU \
+            --disable KPM \
+            --disable KSU_SUSFS \
+            --disable KSU_DEBUG \
+            --disable KSU_DISABLE_MANAGER \
+            --disable KSU_DISABLE_POLICY
           make O=out ARCH=arm64 \
             CC="ccache clang" LD=ld.lld \
             CLANG_TRIPLE=aarch64-linux-gnu- \
@@ -156,11 +189,16 @@ jobs:
           if lost:
               raise SystemExit(1)
           EOF
-          for opt in HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
+          for opt in KSU KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
-      - name: Build stock kernel
+          if grep -Eq '^CONFIG_(KPM|KSU_SUSFS|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY)=[ym]$' out/.config; then
+            echo 'Unexpected feature enabled in config' >&2
+            exit 1
+          fi
+
+      - name: Build SukiSU Nova kernel
         id: build
         run: |
           export CLANG_PREBUILT_BIN="$PWD/toolchains/clang/bin"
@@ -179,6 +217,9 @@ jobs:
           cp out/Module.symvers ../../report/
           cp out/arch/arm64/boot/Image ../../report/
           sha256sum ../../report/Image > ../../report/kernel_sha256.txt
+          llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
+          grep -Ei '[[:space:]]ksu_' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-symbols.txt
+          rm /tmp/a56-vmlinux-symbols.txt
 
       - name: Verify vendor driver ABI
         run: |
@@ -230,6 +271,10 @@ jobs:
           python3 preflight/check_abi.py report/Module.symvers report/vendor-stock.symvers \
             | tee report/abi-report.txt
 
+      - name: Mark successful ABI check
+        run: |
+          echo 'Kernel built; ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
+
       - name: Compiler cache statistics
         if: always()
         continue-on-error: true
@@ -247,6 +292,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-Source-Build-Report
+          name: A56-SukiSU-V5-Report
           path: report/
           retention-days: 7

@@ -1,0 +1,14 @@
+name: Test Runner
+
+on: [push, workflow_dispatch]
+
+jobs:
+  test:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check server
+        run: |
+          uname -a
+          nproc
+          free -h
+          df -h

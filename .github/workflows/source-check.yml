@@ -1,0 +1,90 @@
+name: A56 Kernel Source Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Inspect kernel repositories
+        shell: bash
+        run: |
+          mkdir -p report preflight
+
+          unzip SukiSU_A56_Build_Preflight.zip -d preflight
+
+          OLD=https://github.com/oppo-source/android_kernel_4.14_oppo_mtk5g
+          NEW=https://github.com/oppo-source/android_kernel_oppo_mt6833
+
+          git ls-remote --heads "$OLD" > report/old-branches.txt
+          git ls-remote --heads "$NEW" > report/new-branches.txt
+
+          git clone --depth=1 -b oppo/mtk_s_12.1 \
+            "$OLD" old-kernel
+
+          git clone --depth=1 -b oppo/mt6833_s_12.1_oppo_k10_5g \
+            "$NEW" new-kernel
+
+          for src in old-kernel new-kernel; do
+            (
+              cd "$src"
+
+              echo "===== COMMIT ====="
+              git rev-parse HEAD
+
+              echo "===== VERSION ====="
+              head -n 8 Makefile
+
+              echo "===== HYBRIDSWAP ====="
+              git grep -n -i hybridswap -- '*Kconfig*' '*Makefile*' || true
+
+              echo "===== DEVICE PROJECT ====="
+              git ls-files | grep -Ei '21037|k6833v1|pfvm10|cph2321' || true
+
+              echo "===== DEFCONFIG ====="
+              git ls-files arch/arm64/configs
+
+              echo "===== BUILD CONFIG ====="
+              cat build.config.mtk.aarch64 || true
+
+            ) > "report/$src.txt"
+          done
+
+          echo "===== HEADER DIFFERENCES ====="
+
+          for f in \
+            include/linux/skbuff.h \
+            include/linux/netdevice.h \
+            include/linux/sched.h \
+            include/linux/mm_types.h \
+            include/linux/slab.h \
+            include/linux/device.h \
+            include/linux/pm_wakeup.h \
+            include/net/cfg80211.h \
+            include/net/net_namespace.h \
+            scripts/Makefile.build; do
+
+            echo "===== $f ====="
+            diff -u "old-kernel/$f" "new-kernel/$f" || true
+
+          done > report/header-differences.txt
+
+          cp preflight/stock.config report/
+
+          ls -lh report
+
+      - name: Upload source report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A56-Source-Check
+          path: report/
+          retention-days: 7

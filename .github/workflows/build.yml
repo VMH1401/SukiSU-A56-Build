@@ -10,11 +10,9 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
-
     defaults:
       run:
         shell: bash
-
     steps:
       - uses: actions/checkout@v4
 
@@ -39,40 +37,39 @@ jobs:
       - name: Download OPPO kernel source
         run: |
           git clone --depth=1 -b oppo/mtk_s_12.1 \
-            https://github.com/oppo-source/android_kernel_modules_oppo_mtk5g \
-            source
-
+            https://github.com/oppo-source/android_kernel_modules_oppo_mtk5g source
           git clone --depth=1 -b oppo/mtk_s_12.1 \
             https://github.com/oppo-source/android_kernel_4.14_oppo_mtk5g \
             source/kernel-4.14
+          git -C source/kernel-4.14 rev-parse HEAD > report/kernel_commit.txt
+          git -C source rev-parse HEAD > report/modules_commit.txt
 
-          git -C source/kernel-4.14 rev-parse HEAD \
-            > report/kernel_commit.txt
-
-          git -C source rev-parse HEAD \
-            > report/modules_commit.txt
+      - name: Fix duplicate VCU symbols
+        run: |
+          cd source/kernel-4.14
+          f=drivers/media/platform/mtk-vcu/Makefile
+          grep -Fx 'obj-$(CONFIG_VIDEO_MEDIATEK_VCU) += mtk-vcu.o mtk_vcodec_mem.o' "$f"
+          sed -i 's/mtk-vcu\.o mtk_vcodec_mem\.o$/mtk-vcu.o/' "$f"
+          grep -Fx 'obj-$(CONFIG_VIDEO_MEDIATEK_VCU) += mtk-vcu.o' "$f"
+          git diff --check
+          git diff -- "$f" | tee ../../report/vcu-fix.patch
 
       - name: Download original toolchain
         run: |
           mkdir -p toolchains/clang toolchains/gcc64
-
           curl -fL --retry 3 \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4114ce222c83ba93e9c12c91c6ced2541b28f88c/clang-r383902.tar.gz \
             -o /tmp/clang.tar.gz
-
           tar -xzf /tmp/clang.tar.gz -C toolchains/clang
-
+          rm /tmp/clang.tar.gz
           curl -fL --retry 3 \
             https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/6ca6746f5fafd7d1b162451dce2ae40741529e9e.tar.gz \
             -o /tmp/gcc.tar.gz
-
           tar -xzf /tmp/gcc.tar.gz -C toolchains/gcc64
-
+          rm /tmp/gcc.tar.gz
           export LD_LIBRARY_PATH="$PWD/toolchains/clang/lib64"
-
           toolchains/clang/bin/clang --version
           toolchains/gcc64/bin/aarch64-linux-androidkernel-gcc --version
-
           echo "$PWD/toolchains/clang/bin" >> "$GITHUB_PATH"
           echo "$PWD/toolchains/gcc64/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$PWD/toolchains/clang/lib64" >> "$GITHUB_ENV"
@@ -81,24 +78,17 @@ jobs:
         run: |
           clang --version | tee report/compiler.txt
           cd source/kernel-4.14
-
           mkdir -p out
           cp ../../preflight/stock.config out/.config
-
           cp ../../preflight/oppo-stock-module-cert.pem certs/
-
           scripts/config --file out/.config \
-            --set-str SYSTEM_TRUSTED_KEYS \
-            "$PWD/certs/oppo-stock-module-cert.pem"
-
+            --set-str SYSTEM_TRUSTED_KEYS "$PWD/certs/oppo-stock-module-cert.pem"
           make O=out ARCH=arm64 \
             CC=clang LD=ld.lld \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-androidkernel- \
             olddefconfig 2>&1 | tee ../../report/config.log
-
           cp out/.config ../../report/resolved.config
-
           for opt in CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
@@ -107,9 +97,7 @@ jobs:
         run: |
           export CLANG_PREBUILT_BIN="$PWD/toolchains/clang/bin"
           export LINUX_GCC_CROSS_COMPILE_PREBUILTS_BIN="$PWD/toolchains/gcc64/bin"
-
           cd source/kernel-4.14
-
           make -j"$(nproc)" O=out ARCH=arm64 \
             CC=clang LD=ld.lld \
             AR=llvm-ar NM=llvm-nm \
@@ -120,12 +108,9 @@ jobs:
             CROSS_COMPILE=aarch64-linux-androidkernel- \
             Image modules \
             2>&1 | tee ../../report/build.log
-
           cp out/Module.symvers ../../report/
           cp out/arch/arm64/boot/Image ../../report/
-
-          sha256sum ../../report/Image \
-            > ../../report/kernel_sha256.txt
+          sha256sum ../../report/Image > ../../report/kernel_sha256.txt
 
       - name: Verify vendor driver ABI
         run: |

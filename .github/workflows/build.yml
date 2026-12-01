@@ -54,15 +54,24 @@ jobs:
 
       - name: Download original toolchain
         run: |
-          git clone --depth=1 \
-            -b llvm-r383902b/clang-r383902 \
-            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86 \
-            toolchains/clang
+          mkdir -p toolchains/clang toolchains/gcc64
 
-          git clone --depth=1 \
-            -b ndk-release-r21 \
-            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9 \
-            toolchains/gcc64
+          curl -fL --retry 3 \
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/4114ce222c83ba93e9c12c91c6ced2541b28f88c/clang-r383902.tar.gz \
+            -o /tmp/clang.tar.gz
+
+          tar -xzf /tmp/clang.tar.gz -C toolchains/clang
+
+          curl -fL --retry 3 \
+            https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/6ca6746f5fafd7d1b162451dce2ae40741529e9e.tar.gz \
+            -o /tmp/gcc.tar.gz
+
+          tar -xzf /tmp/gcc.tar.gz -C toolchains/gcc64
+
+          export LD_LIBRARY_PATH="$PWD/toolchains/clang/lib64"
+
+          toolchains/clang/bin/clang --version
+          toolchains/gcc64/bin/aarch64-linux-androidkernel-gcc --version
 
           echo "$PWD/toolchains/clang/bin" >> "$GITHUB_PATH"
           echo "$PWD/toolchains/gcc64/bin" >> "$GITHUB_PATH"

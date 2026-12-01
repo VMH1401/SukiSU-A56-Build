@@ -1,0 +1,54 @@
+name: A56 SukiSU V5.2 Compatibility Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Collect pinned sources
+        run: |
+          mkdir -p report/oppo report/nova
+          OPPO=https://github.com/oppo-source/android_kernel_oppo_mt6833
+          NOVA=https://github.com/SukiSU-Nova/SukiSU-Nova.git
+          git ls-remote --heads "$NOVA" > report/nova-branches.txt
+          git clone --depth=1 -b oppo/mt6833_s_12.1_a56 "$OPPO" oppo
+          git -C oppo rev-parse HEAD > report/oppo-commit.txt
+          test "$(cat report/oppo-commit.txt)" = 25270ebd4bdeb5f5ec338bbeb75821392fd0f032
+          git clone --branch main --single-branch "$NOVA" nova
+          git -C nova checkout --detach 1439545f12bffe0263690ba862139b70ee5f20cf
+          git -C nova rev-parse HEAD > report/nova-commit.txt
+          git -C nova archive HEAD kernel | tar -x -C report/nova
+          git -C oppo archive HEAD arch/arm64/kernel arch/arm64/include/asm include/linux include/uapi/linux security/selinux | tar -x -C report/oppo
+          git -C oppo grep -n -E 'syscall_fn_t|sys_call_table|ARCH_HAS_SYSCALL_WRAPPER|MODULE_IMPORT_NS' -- arch/arm64 include/linux > report/oppo-api.txt || test "$?" -eq 1
+          git -C nova grep -n -E 'syscall_fn_t|sys_call_table|ARCH_HAS_SYSCALL_WRAPPER|MODULE_IMPORT_NS' -- kernel > report/nova-api.txt || test "$?" -eq 1
+          git -C nova ls-tree -r HEAD kernel > report/nova-tree.txt
+
+      - name: Inspect alternative integration branches
+        run: |
+          NOVA=https://github.com/SukiSU-Nova/SukiSU-Nova.git
+          for branch in builtin builtin-new; do
+            if grep -Eq "[[:space:]]refs/heads/$branch$" report/nova-branches.txt; then
+              git -C nova fetch --depth=1 "$NOVA" "refs/heads/$branch"
+              git -C nova rev-parse FETCH_HEAD > "report/$branch-commit.txt"
+              mkdir -p "report/$branch"
+              git -C nova archive FETCH_HEAD kernel | tar -x -C "report/$branch"
+            fi
+          done
+          du -sh report/*
+
+      - name: Upload compatibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A56-SukiSU-V52-Compatibility
+          path: report/
+          retention-days: 7

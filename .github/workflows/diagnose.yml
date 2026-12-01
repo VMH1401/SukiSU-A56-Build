@@ -1,0 +1,44 @@
+name: A56 Diagnose VCU
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Inspect VCU source
+        run: |
+          mkdir -p report
+
+          BASE="https://raw.githubusercontent.com/oppo-source/android_kernel_4.14_oppo_mtk5g/647d98655c15b15585075d0cd38aa177679a5ef3"
+
+          curl -fL --retry 2 \
+            "$BASE/drivers/media/platform/mtk-vcu/Makefile" \
+            -o report/vcu-Makefile.txt
+
+          curl -fL --retry 2 \
+            "$BASE/drivers/media/platform/Makefile" \
+            -o report/platform-Makefile.txt
+
+          curl -fL --retry 2 \
+            "$BASE/drivers/media/platform/mtk-vcu/mtk_vcodec_mem.c" \
+            -o report/mtk_vcodec_mem.c
+
+          curl -fL --retry 2 \
+            -H "Accept: application/vnd.github.patch" \
+            "https://api.github.com/repos/TTTT555/kernel_xiaomi_begonia/commits/53917f0" \
+            -o report/community-fix.patch || true
+
+          cat report/vcu-Makefile.txt
+          ls -lh report
+
+      - name: Upload diagnostic files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A56-VCU-Diagnostic
+          path: report/

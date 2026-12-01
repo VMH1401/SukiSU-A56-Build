@@ -1,4 +1,4 @@
-name: OPPO A56 Kernel Build
+name: OPPO A56 Source Build v4
 
 on:
   workflow_dispatch:
@@ -10,6 +10,13 @@ jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 180
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      KBUILD_BUILD_TIMESTAMP: Thu Jan 5 16:00:11 CST 2023
+      KBUILD_BUILD_USER: root
+      KBUILD_BUILD_HOST: a56-builder
     defaults:
       run:
         shell: bash
@@ -32,29 +39,62 @@ jobs:
             libssl-dev libelf-dev libncurses-dev \
             gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi \
             python3 python-is-python3 unzip cpio \
-            rsync device-tree-compiler lz4
+            rsync device-tree-compiler lz4 ccache
 
-      - name: Download OPPO kernel source
+      - name: Download A56 kernel source
         run: |
-          git clone --depth=1 -b oppo/mtk_s_12.1 \
-            https://github.com/oppo-source/android_kernel_modules_oppo_mtk5g source
-          git clone --depth=1 -b oppo/mtk_s_12.1 \
-            https://github.com/oppo-source/android_kernel_4.14_oppo_mtk5g \
-            source/kernel-4.14
+          BRANCH=oppo/mt6833_s_12.1_a56
+          MOD=https://github.com/oppo-source/android_kernel_modules_oppo_mt6833
+          REFS=$(git ls-remote --heads "$MOD" "refs/heads/$BRANCH")
+          if [ -n "$REFS" ]; then
+            git clone --depth=1 -b "$BRANCH" "$MOD" source
+            echo "A56 modules branch" > report/modules-source.txt
+          else
+            git clone --depth=1 -b oppo/mtk_s_12.1 \
+              https://github.com/oppo-source/android_kernel_modules_oppo_mtk5g source
+            test "$(git -C source rev-parse HEAD)" = 54fff42cab40a479094cd3cc2c2ff32a8b5b0fce
+            echo "Fallback: previous common modules tree" > report/modules-source.txt
+          fi
+          git clone --depth=1 -b "$BRANCH" \
+            https://github.com/oppo-source/android_kernel_oppo_mt6833 source/kernel-4.14
           git -C source/kernel-4.14 rev-parse HEAD > report/kernel_commit.txt
           git -C source rev-parse HEAD > report/modules_commit.txt
+          test "$(cat report/kernel_commit.txt)" = 25270ebd4bdeb5f5ec338bbeb75821392fd0f032
+          cd source/kernel-4.14
+          head -n 8 Makefile | tee ../../report/kernel-version.txt
+          test "$(make -s kernelversion)" = 4.14.186
+          git grep -n 'config HYBRIDSWAP' -- '*Kconfig*' | tee ../../report/hybridswap.txt
+          git ls-files | grep 21037 > ../../report/project-21037.txt
 
-      - name: Fix duplicate VCU symbols
+      - name: Check VCU Makefile
         run: |
           cd source/kernel-4.14
           f=drivers/media/platform/mtk-vcu/Makefile
-          grep -Fx 'obj-$(CONFIG_VIDEO_MEDIATEK_VCU) += mtk-vcu.o mtk_vcodec_mem.o' "$f"
-          sed -i 's/mtk-vcu\.o mtk_vcodec_mem\.o$/mtk-vcu.o/' "$f"
-          grep -Fx 'obj-$(CONFIG_VIDEO_MEDIATEK_VCU) += mtk-vcu.o' "$f"
+          cat "$f" > ../../report/vcu-original.txt
+          if grep -Fxq 'obj-$(CONFIG_VIDEO_MEDIATEK_VCU) += mtk-vcu.o mtk_vcodec_mem.o' "$f"; then
+            grep -Eq '^mtk-vcu-(y|objs).*mtk_vcodec_mem[.]o|^[[:space:]]+mtk_vcodec_mem[.]o' "$f"
+            sed -i 's/mtk-vcu\.o mtk_vcodec_mem\.o$/mtk-vcu.o/' "$f"
+          fi
           git diff --check
-          git diff -- "$f" | tee ../../report/vcu-fix.patch
+          git diff -- "$f" > ../../report/vcu-fix.patch
+
+      - name: Restore compiler cache
+        id: ccache_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: a56-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: a56-ccache-v1-
+
+      - name: Restore toolchain
+        uses: actions/cache/restore@v4
+        id: tools
+        with:
+          path: toolchains
+          key: a56-clang-r383902-gcc49-v1
 
       - name: Download original toolchain
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           mkdir -p toolchains/clang toolchains/gcc64
           curl -fL --retry 3 \
@@ -67,12 +107,23 @@ jobs:
             -o /tmp/gcc.tar.gz
           tar -xzf /tmp/gcc.tar.gz -C toolchains/gcc64
           rm /tmp/gcc.tar.gz
+
+      - name: Set toolchain environment
+        run: |
           export LD_LIBRARY_PATH="$PWD/toolchains/clang/lib64"
           toolchains/clang/bin/clang --version
           toolchains/gcc64/bin/aarch64-linux-androidkernel-gcc --version
           echo "$PWD/toolchains/clang/bin" >> "$GITHUB_PATH"
           echo "$PWD/toolchains/gcc64/bin" >> "$GITHUB_PATH"
           echo "LD_LIBRARY_PATH=$PWD/toolchains/clang/lib64" >> "$GITHUB_ENV"
+
+      - name: Save toolchain cache
+        if: steps.tools.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: toolchains
+          key: a56-clang-r383902-gcc49-v1
 
       - name: Configure kernel
         run: |
@@ -84,22 +135,39 @@ jobs:
           scripts/config --file out/.config \
             --set-str SYSTEM_TRUSTED_KEYS "$PWD/certs/oppo-stock-module-cert.pem"
           make O=out ARCH=arm64 \
-            CC=clang LD=ld.lld \
+            CC="ccache clang" LD=ld.lld \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-androidkernel- \
             olddefconfig 2>&1 | tee ../../report/config.log
           cp out/.config ../../report/resolved.config
-          for opt in CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
+          python3 - <<'EOF' | tee ../../report/config-check.txt
+          from pathlib import Path
+          def enabled(p):
+              return {line.split('=', 1)[0]: line.split('=', 1)[1]
+                      for line in Path(p).read_text().splitlines()
+                      if line.startswith('CONFIG_') and line.endswith(('=y', '=m'))}
+          old = enabled('../../preflight/stock.config')
+          new = enabled('out/.config')
+          lost = [(k, v, new.get(k, 'absent/disabled')) for k, v in old.items()
+                  if new.get(k) != v]
+          for k, v, actual in lost:
+              print(k, 'expected', v, 'actual', actual)
+          print('Original enabled options changed:', len(lost))
+          if lost:
+              raise SystemExit(1)
+          EOF
+          for opt in HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
       - name: Build stock kernel
+        id: build
         run: |
           export CLANG_PREBUILT_BIN="$PWD/toolchains/clang/bin"
           export LINUX_GCC_CROSS_COMPILE_PREBUILTS_BIN="$PWD/toolchains/gcc64/bin"
           cd source/kernel-4.14
           make -j"$(nproc)" O=out ARCH=arm64 \
-            CC=clang LD=ld.lld \
+            CC="ccache clang" LD=ld.lld \
             AR=llvm-ar NM=llvm-nm \
             OBJCOPY=llvm-objcopy \
             OBJDUMP=llvm-objdump \
@@ -114,13 +182,71 @@ jobs:
 
       - name: Verify vendor driver ABI
         run: |
-          python3 preflight/check_abi.py report/Module.symvers \
+          cat > report/vendor-stock.symvers <<'EOF'
+          0x5b5cc9fe connsys_log_deinit wmt_drv.ko
+          0x93eb7ab0 connsys_log_get_buf_size wmt_drv.ko
+          0x88db89e4 connsys_log_init wmt_drv.ko
+          0x83f4ca61 connsys_log_read_to_user wmt_drv.ko
+          0xc1ec710b connsys_log_register_event_cb wmt_drv.ko
+          0x3c658bd8 get_low_latency_mode wmt_chrdev_wifi.ko
+          0xe5b1f071 get_wifi_standalone_log_mode wmt_chrdev_wifi.ko
+          0xbb7925e6 mtk_wcn_consys_hw_wifi_paldo_ctrl wmt_drv.ko
+          0x1aee7536 mtk_wcn_set_connsys_power_off_flag wmt_drv.ko
+          0xbd9c94a3 mtk_wcn_stp_is_ready wmt_drv.ko
+          0xd5b8287f mtk_wcn_stp_is_rxqueue_empty wmt_drv.ko
+          0x7ef22447 mtk_wcn_stp_receive_data wmt_drv.ko
+          0xb095001c mtk_wcn_stp_register_event_cb wmt_drv.ko
+          0xe471e19a mtk_wcn_stp_send_data wmt_drv.ko
+          0xcd5cff60 mtk_wcn_stp_set_bluez wmt_drv.ko
+          0xb0390b96 mtk_wcn_wmt_adie_workable wmt_drv.ko
+          0xc6e7b645 mtk_wcn_wmt_assert wmt_drv.ko
+          0x6290dec0 mtk_wcn_wmt_assert_keyword wmt_drv.ko
+          0x6ef57895 mtk_wcn_wmt_chipid_query wmt_drv.ko
+          0x20744741 mtk_wcn_wmt_co_clock_flag_get wmt_drv.ko
+          0x445f1156 mtk_wcn_wmt_do_reset_only wmt_drv.ko
+          0xd977b15b mtk_wcn_wmt_func_off wmt_drv.ko
+          0x7d6e061e mtk_wcn_wmt_func_on wmt_drv.ko
+          0xd9b4c129 mtk_wcn_wmt_ic_info_get wmt_drv.ko
+          0x473c2ee3 mtk_wcn_wmt_mpu_lock_aquire wmt_drv.ko
+          0x75637533 mtk_wcn_wmt_mpu_lock_release wmt_drv.ko
+          0xac8387ca mtk_wcn_wmt_msgcb_reg wmt_drv.ko
+          0x8c78a087 mtk_wcn_wmt_msgcb_unreg wmt_drv.ko
+          0x14734572 mtk_wcn_wmt_psm_ctrl wmt_drv.ko
+          0xf6f3f906 mtk_wcn_wmt_wlan_reg wmt_drv.ko
+          0x6c73b212 mtk_wcn_wmt_wlan_unreg wmt_drv.ko
+          0x210c94ae mtk_wmt_get_gps_lna_pin_num wmt_drv.ko
+          0xe4816910 mtk_wmt_gps_l1_suspend_ctrl wmt_drv.ko
+          0x950b733a mtk_wmt_gps_l5_suspend_ctrl wmt_drv.ko
+          0xe652920d mtk_wmt_gps_mcu_ctrl wmt_drv.ko
+          0x64b931ea register_file_buf_handler wmt_chrdev_wifi.ko
+          0x64fa6ace register_set_p2p_mode_handler wmt_chrdev_wifi.ko
+          0xa098352f update_driver_loaded_status wmt_chrdev_wifi.ko
+          0xaf5eef2e wifi_fwlog_event_func_register wmt_chrdev_wifi.ko
+          0xf4e7df1f wifi_ics_event_func_register wmt_chrdev_wifi.ko
+          0x7dcf5c21 wifi_ics_fwlog_write wmt_chrdev_wifi.ko
+          0x2c06ee40 wifi_reset_end wmt_chrdev_wifi.ko
+          0xa8ec3708 wifi_reset_start wmt_chrdev_wifi.ko
+          EOF
+          python3 preflight/check_abi.py report/Module.symvers report/vendor-stock.symvers \
             | tee report/abi-report.txt
+
+      - name: Compiler cache statistics
+        if: always()
+        continue-on-error: true
+        run: ccache -s | tee report/ccache.txt
+
+      - name: Save compiler cache
+        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled' && steps.ccache_restore.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: a56-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-Build-Report
+          name: A56-Source-Build-Report
           path: report/
           retention-days: 7

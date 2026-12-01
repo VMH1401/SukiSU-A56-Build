@@ -1,4 +1,4 @@
-name: OPPO A56 SukiSU Nova Build v5.1
+name: OPPO A56 SukiSU Nova Build v5.3 (builtin-new)
 
 on:
   workflow_dispatch:
@@ -123,9 +123,9 @@ jobs:
       - name: Integrate SukiSU Nova source
         run: |
           cd source/kernel-4.14
-          git clone --branch main --single-branch \
+          git clone --branch builtin-new --single-branch \
             https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
-          git -C KernelSU checkout --detach 1439545f12bffe0263690ba862139b70ee5f20cf
+          git -C KernelSU checkout --detach 5a3ec4145059ed2c4f22c70a16a28a616e104c33
           git -C KernelSU rev-parse HEAD | tee ../../report/sukisu_commit.txt
           # Only initialize submodules inside the kernel source tree.
           # BuiltZygisk belongs to the external userspace tree.
@@ -185,6 +185,12 @@ jobs:
             --set-str SYSTEM_TRUSTED_KEYS "$PWD/certs/oppo-stock-module-cert.pem"
           scripts/config --file out/.config \
             --enable KSU \
+            --enable KSU_TAMPER_SYSCALL_TABLE \
+            --enable KSU_LSM_SECURITY_HOOKS \
+            --disable KSU_HACK_ARM64_BRANCH_LINK \
+            --disable KSU_DISABLE_32BIT_HOOKS \
+            --disable KSU_FEATURE_ADBROOT \
+            --disable KSU_SHELL_HAS_SU_ALWAYS \
             --disable KPM \
             --disable KSU_SUSFS \
             --disable KSU_DEBUG \
@@ -212,14 +218,33 @@ jobs:
           if lost:
               raise SystemExit(1)
           EOF
-          for opt in KSU KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
+          for opt in KSU KSU_TAMPER_SYSCALL_TABLE KSU_LSM_SECURITY_HOOKS KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
-          if grep -Eq '^CONFIG_(KPM|KSU_SUSFS|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY)=[ym]$' out/.config; then
+          if grep -Eq '^CONFIG_(KPM|KSU_SUSFS|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_HACK_ARM64_BRANCH_LINK|KSU_DISABLE_32BIT_HOOKS|KSU_FEATURE_ADBROOT|KSU_SHELL_HAS_SU_ALWAYS)=[ym]$' out/.config; then
             echo 'Unexpected feature enabled in config' >&2
             exit 1
           fi
+
+      - name: Compile SukiSU component first
+        id: preflight_build
+        run: |
+          export CLANG_PREBUILT_BIN="$PWD/toolchains/clang/bin"
+          export LINUX_GCC_CROSS_COMPILE_PREBUILTS_BIN="$PWD/toolchains/gcc64/bin"
+          cd source/kernel-4.14
+          args=(O=out ARCH=arm64 CC="ccache clang" LD=ld.lld
+            AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy
+            OBJDUMP=llvm-objdump STRIP=llvm-strip
+            CLANG_TRIPLE=aarch64-linux-gnu-
+            CROSS_COMPILE=aarch64-linux-androidkernel-)
+          {
+            make -j"$(nproc)" "${args[@]}" prepare scripts
+            make -j"$(nproc)" "${args[@]}" security/selinux/
+            make -j"$(nproc)" "${args[@]}" drivers/kernelsu/ksu.o
+            test -s out/drivers/kernelsu/ksu.o
+          } 2>&1 | tee ../../report/sukisu-compile-check.log
+          echo 'Component compiled; full link and runtime compatibility still unverified.' > ../../report/PREFLIGHT_STATUS.txt
 
       - name: Build SukiSU Nova kernel
         id: build
@@ -304,7 +329,7 @@ jobs:
         run: ccache -s | tee report/ccache.txt
 
       - name: Save compiler cache
-        if: always() && steps.build.outcome != 'skipped' && steps.build.outcome != 'cancelled' && steps.ccache_restore.outcome == 'success'
+        if: always() && (steps.preflight_build.outcome == 'success' || steps.preflight_build.outcome == 'failure' || steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.ccache_restore.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -315,6 +340,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V51-Report
+          name: A56-SukiSU-V53-Report
           path: report/
           retention-days: 7

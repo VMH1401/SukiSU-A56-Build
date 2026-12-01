@@ -1,4 +1,4 @@
-name: OPPO A56 SukiSU Nova Build v5
+name: OPPO A56 SukiSU Nova Build v5.1
 
 on:
   workflow_dispatch:
@@ -125,8 +125,26 @@ jobs:
           cd source/kernel-4.14
           git clone --branch main --single-branch \
             https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
+          git -C KernelSU checkout --detach 1439545f12bffe0263690ba862139b70ee5f20cf
           git -C KernelSU rev-parse HEAD | tee ../../report/sukisu_commit.txt
-          git -C KernelSU submodule update --init --recursive
+          # Only initialize submodules inside the kernel source tree.
+          # BuiltZygisk belongs to the external userspace tree.
+          git -C KernelSU ls-tree -r HEAD | awk '$1 == "160000"' > ../../report/sukisu-submodules.txt
+          if [ -f KernelSU/.gitmodules ]; then
+            cp KernelSU/.gitmodules ../../report/sukisu-gitmodules.txt
+          fi
+          while IFS= read -r sub; do
+            case "$sub" in
+              kernel/*) git -C KernelSU submodule update --init --recursive -- "$sub" ;;
+              *) echo "Skipping non-kernel submodule: $sub" ;;
+            esac
+          done < <(git -C KernelSU ls-tree -r HEAD | awk '$1 == "160000" {print $4}')
+          git -C KernelSU grep -n -i 'BuiltZygisk' -- kernel > ../../report/sukisu-builtzygisk-references.txt || test "$?" -eq 1
+          if [ -s ../../report/sukisu-builtzygisk-references.txt ]; then
+            cat ../../report/sukisu-builtzygisk-references.txt
+            echo 'Review kernel references to BuiltZygisk before proceeding.' >&2
+            exit 1
+          fi
           test -f KernelSU/kernel/Kconfig
           test -f KernelSU/kernel/Makefile || test -f KernelSU/kernel/Kbuild
           test ! -e drivers/kernelsu
@@ -149,6 +167,11 @@ jobs:
           git diff --check
           git diff -- drivers/Makefile drivers/Kconfig > ../../report/sukisu-integration.patch
           cp drivers/kernelsu/Kconfig ../../report/sukisu-Kconfig.txt
+          for f in Makefile Kbuild; do
+            if [ -f "drivers/kernelsu/$f" ]; then
+              cp "drivers/kernelsu/$f" "../../report/sukisu-$f.txt"
+            fi
+          done
           echo 'SukiSU Nova source integration prepared'
 
       - name: Configure kernel
@@ -292,6 +315,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V5-Report
+          name: A56-SukiSU-V51-Report
           path: report/
           retention-days: 7

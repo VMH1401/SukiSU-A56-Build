@@ -1,4 +1,4 @@
-name: A56 V6.0 Display OC Matrix
+name: A56 V6.1 Display OC Matrix
 
 on:
   workflow_dispatch:
@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        hz: [75, 90, 120]
+        hz: [65, 68, 70]
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -181,7 +181,7 @@ jobs:
 
       - name: Apply Display OC Matrix
         run: |
-          python3 scripts/display_v60.py "${{ matrix.hz }}"
+          python3 scripts/display_v61.py "${{ matrix.hz }}"
 
       - name: Configure kernel
         run: |
@@ -330,7 +330,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Experimental V6.0 Image. Hardware unverified. NOT FLASH READY.' > report/BUILD_STATUS.txt
+          echo 'Experimental V6.1 Image. Hardware unverified. NOT FLASH READY.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()
@@ -349,6 +349,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-V60-OC${{ matrix.hz }}-Report
+          name: A56-V61-OC${{ matrix.hz }}-Report
           path: report/
           retention-days: 7

@@ -1,4 +1,4 @@
-name: A56 V5.4 Display OC62 Experimental
+name: A56 V6.0 Display OC Matrix
 
 on:
   workflow_dispatch:
@@ -8,6 +8,11 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        hz: [75, 90, 120]
     runs-on: ubuntu-22.04
     timeout-minutes: 180
     env:
@@ -78,7 +83,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .ccache
-          key: a56-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: a56-ccache-v1-${{ matrix.hz }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: a56-ccache-v1-
 
       - name: Restore toolchain
@@ -174,9 +179,9 @@ jobs:
           done
           echo 'SukiSU Nova source integration prepared'
 
-      - name: Apply Display OC62
+      - name: Apply Display OC Matrix
         run: |
-          python3 scripts/display_oc62.py
+          python3 scripts/display_v60.py "${{ matrix.hz }}"
 
       - name: Configure kernel
         run: |
@@ -325,7 +330,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Experimental OC62 Image. Hardware unverified. NOT FLASH READY.' > report/BUILD_STATUS.txt
+          echo 'Experimental V6.0 Image. Hardware unverified. NOT FLASH READY.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()
@@ -338,12 +343,12 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .ccache
-          key: a56-ccache-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          key: a56-ccache-v1-${{ matrix.hz }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-V54-OC62-Report
+          name: A56-V60-OC${{ matrix.hz }}-Report
           path: report/
           retention-days: 7

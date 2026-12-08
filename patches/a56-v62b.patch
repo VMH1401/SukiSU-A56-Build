@@ -1,0 +1,40 @@
+--- a/vendor/oplus/kernel/touchpanel/oplus_touchscreen/ilitek/ilitek7807s/ili7807s_qcom.c
++++ b/vendor/oplus/kernel/touchpanel/oplus_touchscreen/ilitek/ilitek7807s/ili7807s_qcom.c
+@@ -27,6 +27,10 @@
+ EXPORT_SYMBOL(ili_debug_en);
+ 
+ struct ilitek_ts_data *ilits;
++
++/* A56 V6.2B - diagnostics only */
++static atomic_t a56_checksum_errors = ATOMIC_INIT(0);
++static atomic_t a56_spi_errors = ATOMIC_INIT(0);
+ extern int tp_register_times;
+ extern void lcd_queue_load_tp_fw(void);
+ extern void __attribute__((weak)) switch_spi7cs_state(bool normal) {return;}
+@@ -2104,6 +2108,12 @@
+ 
+     if (ret < 0) {
+         ILI_ERR("Read report packet failed, ret = %d\n", ret);
++        atomic_inc(&a56_spi_errors);
++        pr_warn_ratelimited(
++            "A56_V62B: SPI total=%d ret=%d mode=%d suspend=%d\n",
++            atomic_read(&a56_spi_errors),
++            ret, ilits->actual_tp_mode,
++            ilits->tp_suspend);
+ 
+         if (ret == DO_SPI_RECOVER) {
+             ili_ic_get_pc_counter(DO_SPI_RECOVER);
+@@ -2137,6 +2147,13 @@
+     ILI_DBG("Packet ID = %x\n", pid);
+ 
+     if (checksum != pack_checksum && pid != P5_X_I2CUART_PACKET_ID) {
++        atomic_inc(&a56_checksum_errors);
++        pr_warn_ratelimited(
++            "A56_V62B: CHECKSUM total=%d mode=%d format=%d suspend=%d len=%d\n",
++            atomic_read(&a56_checksum_errors),
++            ilits->actual_tp_mode,
++            ilits->tp_data_format,
++            ilits->tp_suspend, rlen);
+         ILI_ERR("Checksum Error (0x%X)! Pack = 0x%X, len = %d\n", checksum, pack_checksum, rlen);
+         ili_debug_en = DEBUG_ALL;
+         ili_dump_data(trdata, 8, rlen, 0, "finger report with wrong");

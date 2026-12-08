@@ -227,6 +227,46 @@ jobs:
             exit 1
           fi
 
+      - name: Apply A56 V6.2B touch diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          P=vendor/oplus/kernel/touchpanel/oplus_touchscreen/ilitek/ilitek7807s/ili7807s_qcom.c
+          PATCH="$GITHUB_WORKSPACE/patches/a56-v62b.patch"
+
+          mkdir -p "$GITHUB_WORKSPACE/report"
+
+          mapfile -d '' -t FILES < <(
+            find "$GITHUB_WORKSPACE" -type f -path "*/$P" -print0
+          )
+
+          if [ "${#FILES[@]}" -ne 1 ]; then
+            echo SOURCE_PATH_NOT_UNIQUE
+            exit 1
+          fi
+
+          F="${FILES[0]}"
+          ROOT="${F%/$P}"
+
+          EXPECTED=$(cat "$GITHUB_WORKSPACE/patches/v62b-source.sha256")
+          ACTUAL=$(sha256sum "$F" | cut -d ' ' -f1)
+
+          [ "$EXPECTED" = "$ACTUAL" ]
+
+          cd "$ROOT"
+
+          patch -p1 --batch --forward --fuzz=0 --dry-run < "$PATCH"
+          patch -p1 --batch --forward --fuzz=0 < "$PATCH"
+
+          grep -Fq 'A56_V62B: CHECKSUM' "$F"
+          grep -Fq 'A56_V62B: SPI' "$F"
+
+          echo V62B_PATCH_APPLIED |
+            tee "$GITHUB_WORKSPACE/report/v62b-patch-status.txt"
+
+          sha256sum "$F" >> "$GITHUB_WORKSPACE/report/v62b-patch-status.txt"
+
       - name: Compile SukiSU component first
         id: preflight_build
         run: |
@@ -268,6 +308,28 @@ jobs:
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
           grep -Ei '[[:space:]]ksu_' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-symbols.txt
           rm /tmp/a56-vmlinux-symbols.txt
+
+      - name: Verify compiled V6.2B diagnostics
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          FOUND=0
+
+          while IFS= read -r -d '' V; do
+            if grep -aFq 'A56_V62B: CHECKSUM' "$V" &&
+               grep -aFq 'A56_V62B: SPI' "$V"; then
+              echo "V62B_MARKERS_FOUND=$V"
+              FOUND=$((FOUND + 1))
+            fi
+          done < <(
+            find "$GITHUB_WORKSPACE" -type f -name vmlinux -print0
+          )
+
+          [ "$FOUND" -ge 1 ]
+
+          echo V62B_COMPILED_DIAGNOSTICS_PASS |
+            tee report/v62b-compiled-status.txt
 
       - name: Verify vendor driver ABI
         run: |
@@ -340,6 +402,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V53-Report
+          name: A56-SukiSU-V62B-Report
           path: report/
           retention-days: 7

@@ -1,4 +1,4 @@
-name: OPPO A56 SukiSU Nova Build v5.3 (builtin-new)
+name: A56 V5.4 Display OC62 Experimental
 
 on:
   workflow_dispatch:
@@ -174,6 +174,10 @@ jobs:
           done
           echo 'SukiSU Nova source integration prepared'
 
+      - name: Apply Display OC62
+        run: |
+          python3 scripts/display_oc62.py
+
       - name: Configure kernel
         run: |
           clang --version | tee report/compiler.txt
@@ -321,7 +325,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Kernel built; ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
+          echo 'Experimental OC62 Image. Hardware unverified. NOT FLASH READY.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()
@@ -340,6 +344,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V53-Report
+          name: A56-V54-OC62-Report
           path: report/
           retention-days: 7

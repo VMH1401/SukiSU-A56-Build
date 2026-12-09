@@ -61,8 +61,8 @@ for field, expression in required.items():
     if not re.search(pattern, m):
         raise SystemExit("STOCK_TIMING_MISMATCH: " + field)
 
-new_mode = change_field(m, "clock", 85997, 87525)
-new_mode = change_field(new_mode, "vrefresh", 60, 61)
+new_mode = change_field(m, "clock", 85997, 88960)
+new_mode = change_field(new_mode, "vrefresh", 60, 62)
 
 s = s[:mode.start()] + new_mode + s[mode.end():]
 
@@ -78,24 +78,24 @@ if not ext:
 
 e = ext.group()
 
-e = change_field(e, "data_rate", 733, 746)
-e = change_field(e, "data_rate", 724, 736)
-e = change_field(e, "pll_clk", 362, 368)
+e = change_field(e, "data_rate", 733, 758)
+e = change_field(e, "data_rate", 724, 748)
+e = change_field(e, "pll_clk", 362, 374)
 
 s = s[:ext.start()] + e + s[ext.end():]
 
 p.write_text(s)
 
 report = {
-    "version": "V6.3A",
-    "target_hz": 61,
-    "pixel_clock_khz": 87525,
+    "version": "V6.3B",
+    "target_hz": 62,
+    "pixel_clock_khz": 88960,
     "htotal": 771,
     "vtotal": 1861,
     "vfp": 243,
-    "data_rate_mbps": 746,
-    "dynamic_data_rate_mbps": 736,
-    "dynamic_pll_mhz": 368,
+    "data_rate_mbps": 758,
+    "dynamic_data_rate_mbps": 748,
+    "dynamic_pll_mhz": 374,
     "calculated_hz": 87525000 / (771 * 1861),
     "vfp_ms": 243 * 771 / 87525000 * 1000,
     "touch_diagnostics": True,

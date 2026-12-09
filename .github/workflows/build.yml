@@ -267,6 +267,31 @@ jobs:
 
           sha256sum "$F" >> "$GITHUB_WORKSPACE/report/v62b-patch-status.txt"
 
+      - name: Apply V6.3A conservative clock OC61
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          REL=drivers/gpu/drm/panel/panel-oplus21037_ili9882n_innolux_dsi_vdo.c
+          P=source/kernel-4.14/$REL
+
+          grep -qx \
+            CONFIG_DRM_PANEL_OPLUS21037_ILI9882N_INNOLUX_DPHY_VDO=y \
+            report/resolved.config
+
+          python3 scripts/display_v63a.py "$P" \
+            "$(cat scripts/v63a-panel.sha256)" |
+            tee report/display-v63a.json
+
+          git -C source/kernel-4.14 diff --check -- "$REL"
+
+          git -C source/kernel-4.14 diff -- "$REL" \
+            > report/display-v63a.patch
+
+          test -s report/display-v63a.patch
+
+          echo V63A_TIMING_PATCH_PASS
+
       - name: Compile SukiSU component first
         id: preflight_build
         run: |
@@ -402,6 +427,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V62B-Report
+          name: A56-SukiSU-V63A-OC61-Report
           path: report/
           retention-days: 7

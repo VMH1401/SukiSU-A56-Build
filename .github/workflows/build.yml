@@ -267,7 +267,7 @@ jobs:
 
           sha256sum "$F" >> "$GITHUB_WORKSPACE/report/v62b-patch-status.txt"
 
-      - name: Apply V6.3D conservative clock OC64
+      - name: Apply V6.4A conservative clock OC70
         shell: bash
         run: |
           set -euo pipefail
@@ -279,18 +279,18 @@ jobs:
             CONFIG_DRM_PANEL_OPLUS21037_ILI9882N_INNOLUX_DPHY_VDO=y \
             report/resolved.config
 
-          python3 scripts/display_v63d.py "$P" \
-            "$(cat scripts/v63d-panel.sha256)" |
-            tee report/display-v63d.json
+          python3 scripts/display_v64a.py "$P" \
+            "$(cat scripts/v64a-panel.sha256)" |
+            tee report/display-v64a.json
 
           git -C source/kernel-4.14 diff --check -- "$REL"
 
           git -C source/kernel-4.14 diff -- "$REL" \
-            > report/display-v63d.patch
+            > report/display-v64a.patch
 
-          test -s report/display-v63d.patch
+          test -s report/display-v64a.patch
 
-          echo V63D_TIMING_PATCH_PASS
+          echo V64A_TIMING_PATCH_PASS
 
       - name: Compile SukiSU component first
         id: preflight_build
@@ -427,6 +427,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V63D-OC64-Report
+          name: A56-SukiSU-V64A-OC70-Report
           path: report/
           retention-days: 7

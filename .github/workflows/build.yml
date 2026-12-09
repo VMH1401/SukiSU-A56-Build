@@ -267,7 +267,7 @@ jobs:
 
           sha256sum "$F" >> "$GITHUB_WORKSPACE/report/v62b-patch-status.txt"
 
-      - name: Apply V6.3B conservative clock OC62
+      - name: Apply V6.3C conservative clock OC63
         shell: bash
         run: |
           set -euo pipefail
@@ -279,18 +279,18 @@ jobs:
             CONFIG_DRM_PANEL_OPLUS21037_ILI9882N_INNOLUX_DPHY_VDO=y \
             report/resolved.config
 
-          python3 scripts/display_v63b.py "$P" \
-            "$(cat scripts/v63b-panel.sha256)" |
-            tee report/display-v63b.json
+          python3 scripts/display_v63c.py "$P" \
+            "$(cat scripts/v63c-panel.sha256)" |
+            tee report/display-v63c.json
 
           git -C source/kernel-4.14 diff --check -- "$REL"
 
           git -C source/kernel-4.14 diff -- "$REL" \
-            > report/display-v63b.patch
+            > report/display-v63c.patch
 
-          test -s report/display-v63b.patch
+          test -s report/display-v63c.patch
 
-          echo V63B_TIMING_PATCH_PASS
+          echo V63C_TIMING_PATCH_PASS
 
       - name: Compile SukiSU component first
         id: preflight_build
@@ -329,7 +329,7 @@ jobs:
             2>&1 | tee ../../report/build.log
           cp out/Module.symvers ../../report/
           cp out/arch/arm64/boot/Image ../../report/
-          sha256sum ../../report/Image > ../../report/kernel_sha256.txt
+          (cd ../../report && sha256sum Image > kernel_sha256.txt)
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
           grep -Ei '[[:space:]]ksu_' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-symbols.txt
           rm /tmp/a56-vmlinux-symbols.txt
@@ -427,6 +427,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: A56-SukiSU-V63B-OC62-Report
+          name: A56-SukiSU-V63C-OC63-Report
           path: report/
           retention-days: 7

@@ -193,7 +193,7 @@ jobs:
           test -s "$HOOKS"
           grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH"
 
-          printf 'SUSFS patch commit: %s\\n' "$SUSFS_PATCH_COMMIT" | tee ../../report/susfs/source.txt
+          printf 'SUSFS patch commit: %s\n' "$SUSFS_PATCH_COMMIT" | tee ../../report/susfs/source.txt
           sha256sum "$PATCH" "$HOOKS" | tee ../../report/susfs/sha256.txt
 
           echo "===== SUSFS CORE PATCH DRY RUN ====="
@@ -204,31 +204,20 @@ jobs:
           bash "$HOOKS" 2>&1 | tee ../../report/susfs/inline-hooks.log
 
           echo "===== VERIFY REQUIRED HOOKS ====="
-          for spec in \\
-            "fs/exec.c:ksu_handle_execveat_sucompat" \\
-            "fs/open.c:ksu_handle_faccessat" \\
-            "fs/stat.c:ksu_handle_stat" \\
-            "fs/stat.c:ksu_handle_vfs_fstat" \\
-            "fs/read_write.c:ksu_handle_sys_read" \\
-            "drivers/input/input.c:ksu_handle_input_handle_event" \\
-            "kernel/reboot.c:ksu_handle_sys_reboot" \\
-            "kernel/sys.c:ksu_handle_setresuid"; do
-              file="\${spec%%:*}"
-              symbol="\${spec#*:}"
-              if ! grep -Fq "$symbol" "$file"; then
-                echo "Missing inline hook: $symbol in $file" >&2
-                exit 1
-              fi
+          for spec in "fs/exec.c:ksu_handle_execveat_sucompat" "fs/open.c:ksu_handle_faccessat" "fs/stat.c:ksu_handle_stat" "fs/stat.c:ksu_handle_vfs_fstat" "fs/read_write.c:ksu_handle_sys_read" "drivers/input/input.c:ksu_handle_input_handle_event" "kernel/reboot.c:ksu_handle_sys_reboot" "kernel/sys.c:ksu_handle_setresuid"; do
+            file="${spec%%:*}"
+            symbol="${spec#*:}"
+            if ! grep -Fq "$symbol" "$file"; then
+              echo "Missing inline hook: $symbol in $file" >&2
+              exit 1
+            fi
           done
 
-          for symbol in \\
-            ksu_handle_execveat_sucompat ksu_handle_faccessat ksu_handle_stat \\
-            ksu_handle_vfs_fstat ksu_handle_sys_read ksu_handle_input_handle_event \\
-            ksu_handle_sys_reboot ksu_handle_setresuid; do
-              if ! grep -Rqs --include='*.c' --include='*.h' "$symbol" KernelSU/kernel; then
-                echo "SukiSU API not found: $symbol" >&2
-                exit 1
-              fi
+          for symbol in ksu_handle_execveat_sucompat ksu_handle_faccessat ksu_handle_stat ksu_handle_vfs_fstat ksu_handle_sys_read ksu_handle_input_handle_event ksu_handle_sys_reboot ksu_handle_setresuid; do
+            if ! grep -Rqs --include="*.c" --include="*.h" "$symbol" KernelSU/kernel; then
+              echo "SukiSU API not found: $symbol" >&2
+              exit 1
+            fi
           done
 
           grep -q '^#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
@@ -287,7 +276,7 @@ jobs:
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
-          if grep -Eq '^CONFIG_(KPM|KSU_TAMPER_SYSCALL_TABLE|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_HACK_ARM64_BRANCH_LINK|KSU_DISABLE_32BIT_HOOKS|KSU_FEATURE_ADBROOT|KSU_SHELL_HAS_SU_ALWAYS)=[ym]            echo 'Unexpected feature enabled in config' >&2
+          if grep -Eq '^CONFIG_(KPM|KSU_TAMPER_SYSCALL_TABLE|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_HACK_ARM64_BRANCH_LINK|KSU_DISABLE_32BIT_HOOKS|KSU_FEATURE_ADBROOT|KSU_SHELL_HAS_SU_ALWAYS)=[ym]$' out/.config; then
             exit 1
           fi
 
@@ -333,7 +322,9 @@ jobs:
           sha256sum ../../report/Image > ../../report/kernel_sha256.txt
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
           grep -Ei '[[:space:]](ksu_|susfs_)' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-susfs-symbols.txt
-          grep -E '^CONFIG_KSU_SUSFS(_[A-Z0-9_]+)?=y          rm /tmp/a56-vmlinux-symbols.txt
+          grep -E '^CONFIG_KSU_SUSFS(_[A-Z0-9_]+)?=y$' out/.config > ../../report/susfs-config.txt
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h > ../../report/susfs-version.txt
+          rm /tmp/a56-vmlinux-symbols.txt
 
       - name: Verify vendor driver ABI
         run: |

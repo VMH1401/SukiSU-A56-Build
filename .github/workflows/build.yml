@@ -565,6 +565,15 @@ jobs:
           grep -q 'susfs_sus_kstat_spoof_show_map_vma' fs/proc/task_mmu.c
           bash "$HOOKS" 2>&1 | tee ../../report/susfs/inline-hooks.log
 
+          # The upstream inline-hook script creates a tab-only blank line in read_write.c.
+          # Normalize whitespace-only lines before the repository diff check.
+          python3 - <<'PYTRIM'
+          from pathlib import Path
+          p = Path("fs/read_write.c")
+          lines = p.read_text().splitlines()
+          p.write_text("\\n".join("" if not line.strip() else line for line in lines) + "\\n")
+          PYTRIM
+
           echo "===== VERIFY REQUIRED HOOKS ====="
           for spec in "fs/exec.c:ksu_handle_execveat_sucompat" "fs/open.c:ksu_handle_faccessat" "fs/stat.c:ksu_handle_stat" "fs/stat.c:ksu_handle_vfs_fstat" "fs/read_write.c:ksu_handle_sys_read" "drivers/input/input.c:ksu_handle_input_handle_event" "kernel/reboot.c:ksu_handle_sys_reboot" "kernel/sys.c:ksu_handle_setresuid"; do
             file="${spec%%:*}"

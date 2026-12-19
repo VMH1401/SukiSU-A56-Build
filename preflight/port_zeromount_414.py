@@ -251,17 +251,18 @@ def port_readdir(root: Path) -> None:
     rel = "fs/readdir.c"
     add_include(root, rel, "#include <linux/uaccess.h>\n",
                 "#ifdef CONFIG_ZEROMOUNT\n#include <linux/zeromount.h>\n#endif\n")
+    # The ZeroMount ABI stores a 64-bit magic offset. Do not hook the
+    # 32-bit compat getdents syscall: its d_off cannot represent that cursor.
     specs = [
         ("SYSCALL_DEFINE3(getdents, unsigned int, fd,", "zeromount_inject_dents"),
         ("SYSCALL_DEFINE3(getdents64, unsigned int, fd,", "zeromount_inject_dents64"),
-        ("COMPAT_SYSCALL_DEFINE3(getdents, unsigned int, fd,", "zeromount_inject_dents"),
     ]
     for signature, injector in specs:
         def m(part: str, injector: str = injector) -> str:
             if injector in part:
                 return part
             part = replace_once(part, "\tint error;\n",
-                                "\tint error;\n#ifdef CONFIG_ZEROMOUNT\n\tint initial_count = count;\n#endif\n",
+                                "\tint error;\n#ifdef CONFIG_ZEROMOUNT\n\tint initial_count = count;\n\tint pre_inject_count;\n#endif\n",
                                 f"{signature} initial_count")
             fdcheck = "\tf = fdget_pos(fd);\n\tif (!f.file)\n\t\treturn -EBADF;\n"
             part = replace_once(part, fdcheck,
@@ -274,15 +275,19 @@ def port_readdir(root: Path) -> None:
                 "#ifdef CONFIG_ZEROMOUNT\n"
                 "skip_real_iterate:\n"
                 "\tif (error >= 0 && !signal_pending(current)) {\n"
-                f"\t\t{injector}(f.file, (void __user **)&dirent, &count, &f.file->f_pos);\n"
-                "\t\tif (count != initial_count)\n"
-                "\t\t\terror = initial_count - count;\n"
-                "\t\tgoto zm_out;\n"
+                "\t\tpre_inject_count = buf.count;\n"
+                f"\t\t{injector}(f.file, (void __user **)&buf.current_dir, &buf.count, &f.file->f_pos);\n"
+                "\t\tif (f.file->f_pos >= ZEROMOUNT_MAGIC_POS || buf.count != pre_inject_count) {\n"
+                "\t\t\tif (buf.previous)\n"
+                "\t\t\t\tput_user(ZEROMOUNT_MAGIC_POS, &buf.previous->d_off);\n"
+                "\t\t\terror = initial_count - buf.count;\n"
+                "\t\t\tgoto zm_out;\n"
+                "\t\t}\n"
                 "\t}\n"
                 "#endif\n"
             )
-            part = replace_once(part, "\tif (buf.prev_reclen) {",
-                                inject + "\tif (buf.prev_reclen) {",
+            part = replace_once(part, "\tlastdirent = buf.previous;\n",
+                                inject + "\tlastdirent = buf.previous;\n",
                                 f"{signature} inject dents")
             part = replace_once(part, "\tfdput_pos(f);",
                                 "#ifdef CONFIG_ZEROMOUNT\nzm_out:\n#endif\n\tfdput_pos(f);",
@@ -391,10 +396,10 @@ def port_xattr(root: Path) -> None:
         anchor = "\tstruct inode *inode = dentry->d_inode;\n"
         part = replace_once(part, anchor, anchor + "#ifdef CONFIG_ZEROMOUNT\n\tssize_t zm_ret;\n#endif\n",
                             "xattr local")
-        anchor2 = "\tint error;\n"
+        anchor2 = "\tconst struct xattr_handler *handler;\n"
         hook = (
             "#ifdef CONFIG_ZEROMOUNT\n"
-            "\t zm_ret = zeromount_spoof_xattr(dentry, name, value, size);\n"
+            "\tzm_ret = zeromount_spoof_xattr(dentry, name, value, size);\n"
             "\tif (zm_ret != -EOPNOTSUPP)\n"
             "\t\treturn zm_ret;\n"
             "#endif\n"

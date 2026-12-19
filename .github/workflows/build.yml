@@ -571,7 +571,7 @@ jobs:
           from pathlib import Path
           p = Path("fs/read_write.c")
           lines = p.read_text().splitlines()
-          p.write_text("\\n".join("" if not line.strip() else line for line in lines) + "\\n")
+          p.write_text("\n".join("" if not line.strip() else line for line in lines) + "\n")
           PYTRIM
 
           echo "===== VERIFY REQUIRED HOOKS ====="

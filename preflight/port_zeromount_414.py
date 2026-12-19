@@ -311,7 +311,7 @@ static inline int zeromount_stat_hook(int dfd, const char __user *filename,
 	{
 		char kname[PATH_MAX];
 		long copied = strncpy_from_user(kname, filename, sizeof(kname));
-		if (copied > 0 && kname[0] != '/') {
+		if (copied > 0 && copied < sizeof(kname) && kname[0] != '/') {
 			char *abs_path = zeromount_build_absolute_path(dfd, kname);
 			if (abs_path) {
 				char *resolved = zeromount_resolve_path(abs_path);
@@ -421,6 +421,16 @@ def main() -> None:
         "git", "apply", "--include=fs/zeromount.c",
         "--include=include/linux/zeromount.h", str(patch)
     ], cwd=root, check=True)
+
+    # The upstream header relied on the GKI include order. Add explicit
+    # forward declarations so it is also safe in OPPO's 4.14 include order.
+    header = read(root, "include/linux/zeromount.h")
+    forwards = ("struct filename;\nstruct file;\nstruct inode;\n"
+                "struct dentry;\nstruct kstatfs;\n\n")
+    anchor = "#define ZM_BLOOM_BITS"
+    if "struct filename;" not in header:
+        header = replace_once(header, anchor, forwards + anchor, "header forward declarations")
+        write(root, "include/linux/zeromount.h", header)
 
     port_config_and_build_files(root)
     port_dcache(root)

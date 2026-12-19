@@ -95,6 +95,28 @@ jobs:
           file target/aarch64-linux-android/release/zeromount
           readelf -h target/aarch64-linux-android/release/zeromount | grep -E 'Class:|Machine:'
 
+      - name: Build ZeroMount debug binaries required by upstream packager
+        working-directory: zeromount-src
+        run: |
+          set -euo pipefail
+          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$NDK_BIN:$PATH"
+
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android23-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi23-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android23-clang"
+          export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$NDK_BIN/i686-linux-android23-clang"
+
+          for target in \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android; do
+            echo "===== Building debug $target ====="
+            cargo build --locked --target "$target"
+            test -s "target/$target/debug/zeromount"
+          done
+
       - name: Package KernelSU/APatch ZeroMount module
         working-directory: zeromount-src
         run: |

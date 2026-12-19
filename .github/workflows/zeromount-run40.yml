@@ -1,0 +1,151 @@
+name: ZeroMount Run40 SUSFS v2.4.0 ABI build
+
+on:
+  push:
+    branches:
+      - zeromount-run40-susfs24
+
+permissions:
+  contents: read
+
+jobs:
+  build-zeromount:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      NDK_VERSION: r27c
+      NDK_HOME: /opt/android-ndk
+
+    steps:
+      - name: Checkout A56 build repository
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned ZeroMount source
+        uses: actions/checkout@v4
+        with:
+          repository: Enginex0/zeromount
+          ref: c3cb7ffdf749f2441928ec47798615a4c79fab65
+          path: zeromount-src
+          submodules: recursive
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Android NDK
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 \
+            "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip" \
+            -o /tmp/android-ndk.zip
+          unzip -q /tmp/android-ndk.zip -d /opt
+          mv "/opt/android-ndk-$NDK_VERSION" "$NDK_HOME"
+          echo "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Apply SUSFS v2.4.0 AArch64 ABI compatibility patch
+        run: |
+          set -euo pipefail
+          python3 preflight/patch_zeromount_susfs24.py zeromount-src
+          grep -q 'version = "2.0.217-a56"' zeromount-src/Cargo.toml
+          grep -q 'version=v2.0.217-a56' zeromount-src/module/module.prop
+
+      - name: Run userspace and ABI layout tests
+        working-directory: zeromount-src
+        run: cargo test
+
+      - name: Build WebUI
+        working-directory: zeromount-src/webui
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@10
+          pnpm install --no-frozen-lockfile
+          pnpm run build
+          test -s ../module/webroot/index.html
+          test -s ../module/webroot/locales-bundle.json
+
+      - name: Build ZeroMount release binaries for all ABIs
+        working-directory: zeromount-src
+        run: |
+          set -euo pipefail
+          NDK_BIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export PATH="$NDK_BIN:$PATH"
+
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK_BIN/aarch64-linux-android23-clang"
+          export CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$NDK_BIN/armv7a-linux-androideabi23-clang"
+          export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android23-clang"
+          export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$NDK_BIN/i686-linux-android23-clang"
+
+          for target in \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android \
+            i686-linux-android; do
+            echo "===== Building $target ====="
+            cargo build --locked --release --target "$target"
+            test -s "target/$target/release/zeromount"
+          done
+
+          file target/aarch64-linux-android/release/zeromount
+          readelf -h target/aarch64-linux-android/release/zeromount | grep -E 'Class:|Machine:'
+
+      - name: Package KernelSU/APatch ZeroMount module
+        working-directory: zeromount-src
+        run: |
+          set -euo pipefail
+          bash scripts/package.sh --version v2.0.217-a56
+          ZIP="release/release/zeromount-v2.0.217-a56.zip"
+          test -s "$ZIP"
+          unzip -t "$ZIP"
+          unzip -p "$ZIP" module.prop | tee ../report-zeromount-module.prop
+          unzip -p "$ZIP" bin/arm64-v8a/zeromount > /tmp/zeromount-arm64
+          chmod +x /tmp/zeromount-arm64
+          file /tmp/zeromount-arm64
+          sha256sum "$ZIP" /tmp/zeromount-arm64 | tee ../report-zeromount-sha256.txt
+          {
+            echo "ZeroMount Run40 userspace build"
+            echo "Pinned upstream: Enginex0/zeromount @ c3cb7ffdf749f2441928ec47798615a4c79fab65"
+            echo "Compatibility patch: SUSFS v2.4.0 AArch64 ABI"
+            echo "Module version: v2.0.217-a56"
+            echo "Kernel: unchanged; intended for A56 Run39 / SUSFS v2.4.0"
+            echo
+            echo "Archive contents test: passed"
+            echo "Rust tests: passed"
+            echo "All four Android ABI release binaries: built"
+            echo
+            echo "SHA256:"
+            cat ../report-zeromount-sha256.txt
+            echo
+            echo "Module metadata:"
+            cat ../report-zeromount-module.prop
+          } > ../RUN40_BUILD_REPORT.txt
+
+      - name: Upload Run40 module and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: A56-ZeroMount-Run40-SUSFS24
+          path: |
+            zeromount-src/release/release/zeromount-v2.0.217-a56.zip
+            RUN40_BUILD_REPORT.txt
+            report-zeromount-module.prop
+            report-zeromount-sha256.txt
+          retention-days: 30
+
+      - name: Add build summary
+        if: always()
+        run: |
+          {
+            echo "## ZeroMount Run40 — SUSFS v2.4.0"
+            echo
+            echo "- Kernel Run39 is unchanged."
+            echo "- SUSFS path FFI: 260-byte struct."
+            echo "- SUSFS kstat FFI: 376-byte struct; flags offset 368, err offset 372."
+            echo "- Deprecated external-root supercalls removed from boot path."
+            echo "- Unit tests and four-ABI release builds are required before artifact upload."
+          } >> "$GITHUB_STEP_SUMMARY"

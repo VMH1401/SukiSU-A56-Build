@@ -698,7 +698,18 @@ jobs:
           patch_status=${PIPESTATUS[0]}
           set -e
           echo "upstream_patch_dry_run_exit=$patch_status" | tee ../../report/zeromount/upstream-dry-run-status.txt
-          echo "No upstream GKI patch was applied to the device kernel in this diagnostic step." >> ../../report/zeromount/upstream-dry-run-status.txt
+          echo "No upstream GKI patch was applied directly; using the 4.14-specific adapter below." >> ../../report/zeromount/upstream-dry-run-status.txt
+
+          # Import the pinned upstream driver/header, then adapt VFS hooks to
+          # the OPPO 4.14.186 layout (dcache.c, vendor namei/stat/readdir).
+          python3 ../../preflight/port_zeromount_414.py . /tmp/zeromount-5.10.patch 2>&1 | tee ../../report/zeromount/port-4.14.log
+          git diff --check
+          grep -q 'obj-$(CONFIG_ZEROMOUNT)' fs/Makefile
+          grep -q 'zeromount_get_static_vpath' fs/dcache.c
+          grep -q 'zeromount_inject_dents64' fs/readdir.c
+          grep -q 'zeromount_spoof_xattr' fs/xattr.c
+          grep -q 'zeromount_spoof_mmap_metadata' fs/proc/task_mmu.c
+          echo 'ZeroMount 4.14 source adapter applied; compile and runtime checks pending.' > ../../report/zeromount/PORT_STATUS.txt
 
       - name: Configure kernel
         run: |
@@ -745,7 +756,7 @@ jobs:
           if lost:
               raise SystemExit(1)
           EOF
-          for opt in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_LSM_SECURITY_HOOKS KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
+          for opt in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_LSM_SECURITY_HOOKS ZEROMOUNT KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
@@ -769,11 +780,14 @@ jobs:
             make -j"$(nproc)" "${args[@]}" prepare scripts
             make -j"$(nproc)" "${args[@]}" security/selinux/
             make -j"$(nproc)" "${args[@]}" fs/susfs.o
+            make -j"$(nproc)" "${args[@]}" fs/zeromount.o
             make -j"$(nproc)" "${args[@]}" drivers/kernelsu/ksu.o
             test -s out/fs/susfs.o
+            test -s out/fs/zeromount.o
             test -s out/drivers/kernelsu/ksu.o
           } 2>&1 | tee ../../report/sukisu-compile-check.log
-          echo 'SUSFS and SukiSU objects compiled; full link and runtime compatibility still unverified.' > ../../report/PREFLIGHT_STATUS.txt
+          echo 'SUSFS, ZeroMount, and SukiSU objects compiled; hardware/runtime compatibility still unverified.' > ../../report/PREFLIGHT_STATUS.txt
+          echo 'CONFIG_ZEROMOUNT=y; fs/zeromount.o compiled successfully.' > ../../report/zeromount/COMPILE_STATUS.txt
 
       - name: Build SukiSU Nova kernel
         id: build
@@ -818,7 +832,7 @@ jobs:
           PYIMAGE
           file ../../report/Image.gz-dtb | tee ../../report/kernel-image-file.txt
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
-          grep -Ei '[[:space:]](ksu_|susfs_)' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-susfs-symbols.txt
+          grep -Ei '[[:space:]](ksu_|susfs_|zeromount_)' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-susfs-symbols.txt
           grep -E '^CONFIG_KSU_SUSFS(_[A-Z0-9_]+)?=y$' out/.config > ../../report/susfs-config.txt
           grep -E '^#define SUSFS_VERSION' include/linux/susfs.h > ../../report/susfs-version.txt
           rm /tmp/a56-vmlinux-symbols.txt
@@ -875,7 +889,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Image.gz-dtb built; appended MT6833 DTB and ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
+          echo 'Image.gz-dtb built with SukiSU Nova, SUSFS v2.4.0, and ZeroMount VFS adapter; appended MT6833 DTB and ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()

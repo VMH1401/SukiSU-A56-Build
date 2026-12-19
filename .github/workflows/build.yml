@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - susfs-4.14-v2.4.0
+      - zeromount-vfs-4.14-experiment
 
 permissions:
   contents: read
@@ -637,6 +638,67 @@ jobs:
           git diff --binary > ../../report/susfs/susfs-integration.patch
           cp include/linux/susfs.h ../../report/susfs/susfs.h
           echo 'SUSFS v2.4.0 source and OPPO task_mmu hooks integrated; full kernel link still pending.' > ../../report/susfs/INTEGRATION_STATUS.txt
+
+      - name: Fix SUSFS reboot supercall and probe ZeroMount 4.14 port
+        env:
+          ZEROMOUNT_PATCH_COMMIT: c2cb71614868fe742cbffee2b6f3126523432673
+        run: |
+          set -euo pipefail
+          cd source/kernel-4.14
+          mkdir -p ../../report/zeromount
+
+          # The existing SUSFS inline hook called the handler but then let
+          # sys_reboot() continue into Linux's normal reboot-magic validation.
+          # Return the handler result when it handled a SUSFS supercall.
+          python3 - <<'PYCODE'
+          from pathlib import Path
+
+          p = Path("kernel/reboot.c")
+          lines = p.read_text().splitlines()
+          old = [
+              "#ifdef CONFIG_KSU_SUSFS",
+              "    if (system_state == SYSTEM_RUNNING) {",
+              "        ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);",
+              "    }",
+              "#endif",
+          ]
+          new = [
+              "#ifdef CONFIG_KSU_SUSFS",
+              "    if (system_state == SYSTEM_RUNNING) {",
+              "        ret = ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);",
+              "        if (ret)",
+              "            goto orig_flow;",
+              "        return ret;",
+              "    }",
+              "orig_flow:",
+              "#endif",
+          ]
+          matches = [i for i in range(len(lines) - len(old) + 1)
+                     if lines[i:i + len(old)] == old]
+          if len(matches) != 1:
+              raise SystemExit(f"Expected exactly one SUSFS reboot hook, found {len(matches)}")
+          i = matches[0]
+          lines[i:i + len(old)] = new
+          p.write_text("\n".join(lines) + "\n")
+          if "ret = ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);" not in p.read_text():
+              raise SystemExit("SUSFS reboot supercall return check was not written")
+          print("Applied SUSFS reboot supercall early-return fix")
+          PYCODE
+          git diff --check
+          git diff -- kernel/reboot.c > ../../report/zeromount/reboot-supercall-fix.patch
+
+          # Check how much of the upstream ZeroMount Linux 5.10 patch can
+          # apply to the OPPO 4.14.186 tree; do not apply this GKI patch blindly.
+          curl -fL --retry 3 \
+            "https://raw.githubusercontent.com/Enginex0/Super-Builders/$ZEROMOUNT_PATCH_COMMIT/android12-5.10/SukiSU-Ultra/patches/60_zeromount-android12-5.10.patch" \
+            -o /tmp/zeromount-5.10.patch
+          sha256sum /tmp/zeromount-5.10.patch | tee ../../report/zeromount/upstream-patch.sha256
+          set +e
+          patch --dry-run --batch -p1 < /tmp/zeromount-5.10.patch 2>&1 | tee ../../report/zeromount/upstream-dry-run.log
+          patch_status=${PIPESTATUS[0]}
+          set -e
+          echo "upstream_patch_dry_run_exit=$patch_status" | tee ../../report/zeromount/upstream-dry-run-status.txt
+          echo "No upstream GKI patch was applied to the device kernel in this diagnostic step." >> ../../report/zeromount/upstream-dry-run-status.txt
 
       - name: Configure kernel
         run: |

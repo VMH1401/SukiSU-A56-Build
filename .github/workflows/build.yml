@@ -588,13 +588,21 @@ jobs:
           p = Path(sys.argv[1])
           s = p.read_text()
           old = 'if grep -rq --include="*.c" --include="*.h" "ksu_hide_setprocattr" "drivers/kernelsu/" >/dev/null 2>&1; then'
-          new = 'if grep -rwq --include="*.c" --include="*.h" "ksu_hide_setprocattr" "drivers/kernelsu/" >/dev/null 2>&1; then'
+          new = 'if false; then # SukiSU Nova has no exported ksu_hide_setprocattr() symbol'
           if s.count(old) != 1:
               raise SystemExit(f"Expected exactly one selinux_hide symbol check, found {s.count(old)}")
           p.write_text(s.replace(old, new))
           PYHOOKFIX
 
           bash "$HOOKS" 2>&1 | tee ../../report/susfs/inline-hooks.log
+          if grep -Fq 'ksu_hide_setprocattr(' security/selinux/hooks.c; then
+            echo 'Unexpected call to unavailable ksu_hide_setprocattr() was injected' >&2
+            exit 1
+          fi
+          if grep -Fq 'ksu_hide_setprocattr(' ../../report/susfs/susfs-integration.patch; then
+            echo 'SUSFS integration patch contains an unavailable SELinux hook call' >&2
+            exit 1
+          fi
 
 
           # The upstream inline-hook script creates a tab-only blank line in read_write.c.

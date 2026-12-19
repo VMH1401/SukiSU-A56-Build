@@ -577,7 +577,25 @@ jobs:
           grep -q 'SUSFS_IS_INODE_OPEN_REDIRECT' fs/proc/task_mmu.c
           grep -q 'SUSFS_IS_INODE_SUS_MAP' fs/proc/task_mmu.c
           grep -q 'susfs_sus_kstat_spoof_show_map_vma' fs/proc/task_mmu.c
+          # Match the complete symbol name: SukiSU Nova exposes
+          # ksu_hide_setprocattr_inline(), not the external ksu_hide_setprocattr().
+          # A substring grep mistakes the inline helper for an exported symbol
+          # and injects an undefined call into security/selinux/hooks.c.
+          python3 - "$HOOKS" <<'PYHOOKFIX'
+          import sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          old = 'if grep -rq --include="*.c" --include="*.h" "ksu_hide_setprocattr" "drivers/kernelsu/" >/dev/null 2>&1; then'
+          new = 'if grep -rwq --include="*.c" --include="*.h" "ksu_hide_setprocattr" "drivers/kernelsu/" >/dev/null 2>&1; then'
+          if s.count(old) != 1:
+              raise SystemExit(f"Expected exactly one selinux_hide symbol check, found {s.count(old)}")
+          p.write_text(s.replace(old, new))
+          PYHOOKFIX
+
           bash "$HOOKS" 2>&1 | tee ../../report/susfs/inline-hooks.log
+
 
           # The upstream inline-hook script creates a tab-only blank line in read_write.c.
           # Normalize whitespace-only lines before the repository diff check.

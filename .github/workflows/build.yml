@@ -727,11 +727,34 @@ jobs:
             STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-androidkernel- \
-            Image modules \
+            Image.gz-dtb modules \
             2>&1 | tee ../../report/build.log
           cp out/Module.symvers ../../report/
-          cp out/arch/arm64/boot/Image ../../report/
-          sha256sum ../../report/Image > ../../report/kernel_sha256.txt
+          cp out/arch/arm64/boot/Image.gz-dtb ../../report/
+          sha256sum ../../report/Image.gz-dtb > ../../report/kernel_sha256.txt
+          python3 - <<'PYIMAGE'
+          from pathlib import Path
+          import zlib
+
+          image = Path("../../report/Image.gz-dtb").read_bytes()
+          dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          dec.decompress(image)
+          if not dec.eof:
+              raise SystemExit("Image.gz-dtb: gzip kernel stream is incomplete")
+          dtb = dec.unused_data
+          if len(dtb) < 40 or dtb[:4] != bytes.fromhex("d00dfeed"):
+              raise SystemExit("Image.gz-dtb: expected appended FDT/DTB magic 0xd00dfeed")
+          total = len(image)
+          kernel_gzip = total - len(dtb)
+          Path("../../report/kernel-image-layout.txt").write_text(
+              f"format=Image.gz-dtb\\n"
+              f"total_bytes={total}\\n"
+              f"gzip_kernel_bytes={kernel_gzip}\\n"
+              f"appended_dtb_bytes={len(dtb)}\\n"
+              f"dtb_magic={dtb[:4].hex()}\\n"
+          )
+          PYIMAGE
+          file ../../report/Image.gz-dtb | tee ../../report/kernel-image-file.txt
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
           grep -Ei '[[:space:]](ksu_|susfs_)' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-susfs-symbols.txt
           grep -E '^CONFIG_KSU_SUSFS(_[A-Z0-9_]+)?=y$' out/.config > ../../report/susfs-config.txt
@@ -790,7 +813,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Kernel built; ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
+          echo 'Image.gz-dtb built; appended MT6833 DTB and ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()

@@ -342,6 +342,48 @@ jobs:
               "#endif"
           ]
 
+          pagemap_fn = next((i for i, line in enumerate(lines)
+                             if line.startswith("static ssize_t pagemap_read(")), None)
+          if pagemap_fn is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: function not found")
+
+          while_i = next((i for i in range(pagemap_fn, len(lines))
+                          if lines[i].strip() == "while (count && (start_vaddr < end_vaddr)) {"), None)
+          if while_i is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: loop not found")
+
+          end_decl = next((i for i in range(while_i, len(lines))
+                           if lines[i].strip() == "unsigned long end;"), None)
+          if end_decl is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: end variable not found")
+          lines[end_decl + 1:end_decl + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "struct vm_area_struct *vma;",
+              "#endif"
+          ]
+
+          down_read = next((i for i in range(while_i, len(lines))
+                            if lines[i].strip() == "down_read(&mm->mmap_sem);"), None)
+          if down_read is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: mmap lock not found")
+          lines[down_read + 1:down_read + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "vma = find_vma(mm, start_vaddr);",
+              tab * 2 + "if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))",
+              tab * 3 + "goto bypass_orig_flow;",
+              "#endif"
+          ]
+
+          walk_call = next((i for i in range(down_read + 1, len(lines))
+                            if lines[i].strip() == "ret = walk_page_range(start_vaddr, end, &pagemap_walk);"), None)
+          if walk_call is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: page walk call not found")
+          lines[walk_call + 1:walk_call + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              "bypass_orig_flow:",
+              "#endif"
+          ]
+
           path.write_text("\n".join(lines) + "\n")
           print("Applied OPPO-specific SUSFS task_mmu.c changes")
           PYCODE

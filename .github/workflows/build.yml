@@ -204,6 +204,7 @@ jobs:
 
           echo "===== ADAPT SUSFS task_mmu.c FOR OPPO 4.14.186 ====="
           python3 - <<'PYCODE'
+          import re
           from pathlib import Path
 
           path = Path("fs/proc/task_mmu.c")
@@ -240,13 +241,15 @@ jobs:
               "task_mmu SUSFS declarations"
           )
 
-          replace_once(
+          old_map_block = (
               "\\tif (file) {\\n"
               "\\t\\tstruct inode *inode = file_inode(vma->vm_file);\\n"
               "\\t\\tdev = inode->i_sb->s_dev;\\n"
               "\\t\\tino = inode->i_ino;\\n"
               "\\t\\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\\n"
-              "\\t}",
+              "\\t}"
+          )
+          new_map_block = (
               "\\tif (file) {\\n"
               "\\t\\tstruct inode *inode = file_inode(vma->vm_file);\\n"
               "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\\n"
@@ -279,40 +282,42 @@ jobs:
               "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\\n"
               "\\t\\tsusfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);\\n"
               "#endif\\n"
-              "\\t}",
-              "task_mmu SUSFS map display"
+              "\\t}"
+          )
+          replace_once(old_map_block, new_map_block, "task_mmu SUSFS map display")
+
+          smap_stats = re.search(
+              r"static void smap_gather_stats\\(struct vm_area_struct \\*vma,\\n\\s+struct mem_size_stats \\*mss\\)\\n\\{",
+              source
+          )
+          if not smap_stats:
+              raise SystemExit("task_mmu SUSFS smaps statistics: function anchor not found")
+          source = (
+              source[:smap_stats.end()]
+              + "\\n#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
+              + "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\\n"
+              + "\\t\\treturn;\\n"
+              + "#endif"
+              + source[smap_stats.end():]
           )
 
-          replace_once(
-              "static void smap_gather_stats(struct vm_area_struct *vma,\\n"
-              "                                         struct mem_size_stats *mss)\\n"
-              "{",
-              "static void smap_gather_stats(struct vm_area_struct *vma,\\n"
-              "                                         struct mem_size_stats *mss)\\n"
-              "{\\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
-              "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\\n"
-              "\\t\\treturn;\\n"
-              "#endif",
-              "task_mmu SUSFS smaps statistics"
+          smap_entry = re.search(
+              r"(static int show_smap\\(struct seq_file \\*m, void \\*v\\)\\n"
+              r"\\{\\n\\tstruct vm_area_struct \\*vma = v;\\n"
+              r"\\tstruct mem_size_stats mss;)",
+              source
           )
-
-          replace_once(
-              "static int show_smap(struct seq_file *m, void *v)\\n"
-              "{\\n"
-              "\\tstruct vm_area_struct *vma = v;\\n"
-              "\\tstruct mem_size_stats mss;",
-              "static int show_smap(struct seq_file *m, void *v)\\n"
-              "{\\n"
-              "\\tstruct vm_area_struct *vma = v;\\n"
-              "\\tstruct mem_size_stats mss;\\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
-              "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {\\n"
-              "\\t\\tm_cache_vma(m, vma);\\n"
-              "\\t\\treturn 0;\\n"
-              "\\t}\\n"
-              "#endif",
-              "task_mmu SUSFS smaps entry filter"
+          if not smap_entry:
+              raise SystemExit("task_mmu SUSFS smaps entry filter: function anchor not found")
+          source = (
+              source[:smap_entry.end()]
+              + "\\n#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
+              + "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {\\n"
+              + "\\t\\tm_cache_vma(m, vma);\\n"
+              + "\\t\\treturn 0;\\n"
+              + "\\t}\\n"
+              + "#endif"
+              + source[smap_entry.end():]
           )
 
           path.write_text(source)

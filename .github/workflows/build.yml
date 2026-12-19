@@ -508,7 +508,7 @@ jobs:
               tab*4 + "susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);",
               tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
               tab*5 + "inode_mark->wd, ino, dev,",
-              tab*5 + "inotify_mark_user_mask(mark));",
+              tab*5 + "(mark->mask & IN_ALL_EVENTS));",
               tab*4 + "show_mark_fhandle(m, inode);",
               tab*4 + "seq_putc(m, '" + bs + "n');",
               tab*4 + "iput(inode);",
@@ -538,7 +538,7 @@ jobs:
               tab*4 + "}",
               tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
               tab*5 + "inode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,",
-              tab*5 + "inotify_mark_user_mask(mark));",
+              tab*5 + "(mark->mask & IN_ALL_EVENTS));",
               tab*4 + "show_mark_fhandle(m, d_backing_inode(path.dentry));",
               tab*4 + "seq_putc(m, '" + bs + "n');",
               tab*4 + "path_put(&path);",
@@ -551,11 +551,25 @@ jobs:
               tab*4 + "kfree(pathname);",
               tab*3 + "}",
               tab*2 + "}",
-              "orig_flow:",
+              "orig_flow: ;",
               "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
           ]
           lines[body + 1:body + 1] = injected
           p.write_text(nl.join(lines) + nl)
+          adapted = p.read_text()
+          required = [
+              "static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)",
+              "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)",
+              "void (*show)(struct seq_file *m,",
+              "show(m, mark, f);",
+              "orig_flow: ;"
+          ]
+          missing = [item for item in required if item not in adapted]
+          if missing:
+              raise SystemExit("fdinfo adapter verification failed: " + ", ".join(missing))
+          if "inotify_mark_user_mask(mark)" in adapted:
+              raise SystemExit("fdinfo adapter still uses unavailable inotify_mark_user_mask()")
+          print("Verified OPPO-compatible fdinfo callbacks, masks, and goto label")
           print("Applied OPPO namespace.c and fdinfo.c SUSFS adapters")
           PYADAPT
 

@@ -2,6 +2,9 @@ name: OPPO A56 SukiSU Nova Build v5.3 (builtin-new)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - susfs-4.14-v2.4.0
 
 permissions:
   contents: read
@@ -174,6 +177,467 @@ jobs:
           done
           echo 'SukiSU Nova source integration prepared'
 
+      - name: Integrate SUSFS v2.4.0 for Linux 4.14
+        env:
+          SUSFS_PATCH_COMMIT: 9cf4a5cf8598f4ed0cb4ecf3513702eaf0d32a4b
+        run: |
+          set -euo pipefail
+          cd source/kernel-4.14
+
+          mkdir -p ../../report/susfs
+          git init -q /tmp/susfs-patches
+          git -C /tmp/susfs-patches remote add origin https://github.com/JackA1ltman/NonGKI_Kernel_Build_2nd.git
+          git -C /tmp/susfs-patches fetch --depth=1 origin "$SUSFS_PATCH_COMMIT"
+          git -C /tmp/susfs-patches checkout --detach FETCH_HEAD
+
+          PATCH=/tmp/susfs-patches/Patches/Patch/susfs_patch_to_4.14.patch
+          HOOKS=/tmp/susfs-patches/Patches/susfs_inline_hook_patches.sh
+          test -s "$PATCH"
+          test -s "$HOOKS"
+          grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH"
+          printf 'SUSFS patch commit: %s\\n' "$SUSFS_PATCH_COMMIT" | tee ../../report/susfs/source.txt
+          sha256sum "$PATCH" "$HOOKS" | tee ../../report/susfs/sha256.txt
+
+          # The upstream 4.14 patch assumes the generic smaps implementation.
+          # OPPO's 4.14.186 task_mmu.c has a vendor-specific show_smap() path.
+          # Remove exactly that one file's diff block; retain every other hunk.
+          python3 - "$PATCH" /tmp/susfs-patches-oppo-4.14.patch <<'PYFILTER'
+          import re
+          import sys
+          from pathlib import Path
+
+          lines = Path(sys.argv[1]).read_text().splitlines(keepends=True)
+          starts = [i for i, line in enumerate(lines) if line.startswith("diff --git ")]
+          if not starts:
+              raise SystemExit("No git diff blocks found in SUSFS patch")
+          starts.append(len(lines))
+          output = []
+          removed = []
+          kept_blocks = 0
+
+          for begin, end in zip(starts, starts[1:]):
+              block = lines[begin:end]
+              header = block[0]
+              if header.startswith("diff --git a/fs/proc/task_mmu.c "):
+                  removed.append("fs/proc/task_mmu.c (vendor adapter)")
+                  continue
+
+              path = header.split(" b/", 1)[1].strip()
+              hunk_starts = [i for i, line in enumerate(block) if line.startswith("@@ ")]
+              if path in ("fs/namespace.c", "fs/notify/fdinfo.c"):
+                  if not hunk_starts:
+                      raise SystemExit(f"{path}: expected patch hunks")
+                  cut = { "fs/namespace.c": {1}, "fs/notify/fdinfo.c": {4} }[path]
+                  for n in sorted(cut):
+                      if n > len(hunk_starts):
+                          raise SystemExit(f"{path}: expected hunk {n}, found {len(hunk_starts)}")
+                      removed.append(f"{path} hunk {n}")
+                  kept = []
+                  cursor = 0
+                  for n, hstart in enumerate(hunk_starts, 1):
+                      hend = hunk_starts[n] if n < len(hunk_starts) else len(block)
+                      if n not in cut:
+                          if cursor < hstart:
+                              kept.extend(block[cursor:hstart])
+                          kept.extend(block[hstart:hend])
+                      cursor = hend
+                  # Keep file header/index metadata, which precedes first hunk.
+                  kept = block[:hunk_starts[0]] + [
+                      line for n, hstart in enumerate(hunk_starts, 1)
+                      if n not in cut
+                      for line in block[hstart:(hunk_starts[n] if n < len(hunk_starts) else len(block))]
+                  ]
+                  output.extend(kept)
+              else:
+                  output.extend(block)
+              kept_blocks += 1
+
+          filtered = "".join(output)
+          if not filtered.startswith("diff --git "):
+              raise SystemExit("Filtered SUSFS patch is empty or malformed")
+          if "diff --git a/fs/proc/task_mmu.c " in filtered:
+              raise SystemExit("task_mmu diff block was not removed")
+          Path(sys.argv[2]).write_text(filtered)
+          print(f"Filtered SUSFS patch: kept {kept_blocks} file blocks; manually adapting: {', '.join(removed)}")
+          PYFILTER
+
+          echo "===== SUSFS CORE PATCH DRY RUN (vendor task_mmu handled separately) ====="
+          patch --dry-run --batch -p1 < /tmp/susfs-patches-oppo-4.14.patch 2>&1 | tee ../../report/susfs/core-dry-run.log
+          patch --batch -p1 < /tmp/susfs-patches-oppo-4.14.patch 2>&1 | tee ../../report/susfs/core-apply.log
+
+          echo "===== ADAPT SUSFS task_mmu.c FOR OPPO 4.14.186 ====="
+          python3 - <<'PYCODE'
+          from pathlib import Path
+
+          path = Path("fs/proc/task_mmu.c")
+          lines = path.read_text().splitlines()
+          tab = chr(9)
+          slash = chr(92)
+
+          def replace_lines(old, new, label):
+              global lines
+              matches = [i for i in range(len(lines) - len(old) + 1)
+                         if lines[i:i + len(old)] == old]
+              if len(matches) != 1:
+                  raise SystemExit(f"{label}: expected one exact match, found {len(matches)}")
+              i = matches[0]
+              lines = lines[:i] + new + lines[i + len(old):]
+
+          replace_lines(
+              ["#include <linux/mm_inline.h>", "", "#include <asm/elf.h>"],
+              [
+                  "#include <linux/mm_inline.h>",
+                  "#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)",
+                  "#include <linux/srcu.h>",
+                  "#include <linux/susfs_def.h>",
+                  "#endif",
+                  "",
+                  "#include <asm/elf.h>"
+              ],
+              "task_mmu SUSFS header"
+          )
+
+          show_fn = next((i for i, line in enumerate(lines)
+                          if line.startswith("show_map_vma(struct seq_file *m, struct vm_area_struct *vma)")), None)
+          if show_fn is None or show_fn == 0 or lines[show_fn - 1] != "static void":
+              raise SystemExit("task_mmu SUSFS declarations: show_map_vma signature not found")
+          declarations = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              "extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);",
+              "#endif",
+              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT",
+              "extern struct srcu_struct susfs_srcu_open_redirect;",
+              "extern int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);",
+              "#endif",
+              ""
+          ]
+          lines[show_fn - 1:show_fn - 1] = declarations
+
+          old_map = [
+              tab + "if (file) {",
+              tab * 2 + "struct inode *inode = file_inode(vma->vm_file);",
+              tab * 2 + "dev = inode->i_sb->s_dev;",
+              tab * 2 + "ino = inode->i_ino;",
+              tab * 2 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              tab + "}"
+          ]
+          new_map = [
+              tab + "if (file) {",
+              tab * 2 + "struct inode *inode = file_inode(vma->vm_file);",
+              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT",
+              tab * 2 + "if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {",
+              tab * 3 + "char *spoofed_redirected_name = NULL;",
+              tab * 3 + "int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);",
+              tab * 3 + "int ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev, &spoofed_redirected_name);",
+              tab * 3 + "if (!ret) {",
+              tab * 4 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              tab * 4 + "start = vma->vm_start;",
+              tab * 4 + "end = vma->vm_end;",
+              tab * 4 + "show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);",
+              tab * 4 + "seq_pad(m, ' ');",
+              tab * 4 + "if (spoofed_redirected_name)",
+              tab * 5 + "seq_puts(m, spoofed_redirected_name);",
+              tab * 4 + "seq_putc(m, '" + slash + "n');",
+              tab * 4 + "srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);",
+              tab * 4 + "return;",
+              tab * 3 + "}",
+              tab * 3 + "srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);",
+              tab * 2 + "}",
+              "#endif",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "if (SUSFS_IS_INODE_SUS_MAP(inode))",
+              tab * 3 + "return;",
+              "#endif",
+              tab * 2 + "dev = inode->i_sb->s_dev;",
+              tab * 2 + "ino = inode->i_ino;",
+              tab * 2 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              tab * 2 + "susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);",
+              "#endif",
+              tab + "}"
+          ]
+          replace_lines(old_map, new_map, "task_mmu SUSFS map display")
+
+          stats_start = [
+              "static void smap_gather_stats(struct vm_area_struct *vma,",
+              tab * 3 + "     struct mem_size_stats *mss)",
+              "{"
+          ]
+          if sum(1 for i in range(len(lines) - len(stats_start) + 1)
+                 if lines[i:i + len(stats_start)] == stats_start) != 1:
+              raise SystemExit("task_mmu SUSFS smaps statistics: function signature mismatch")
+          stats_i = next(i for i in range(len(lines) - len(stats_start) + 1)
+                         if lines[i:i + len(stats_start)] == stats_start)
+          lines[stats_i + 3:stats_i + 3] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab + "if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))",
+              tab * 2 + "return;",
+              "#endif"
+          ]
+
+          show_start = [
+              "static int show_smap(struct seq_file *m, void *v)",
+              "{",
+              tab + "struct vm_area_struct *vma = v;",
+              tab + "struct mem_size_stats mss;"
+          ]
+          if sum(1 for i in range(len(lines) - len(show_start) + 1)
+                 if lines[i:i + len(show_start)] == show_start) != 1:
+              raise SystemExit("task_mmu SUSFS smaps entry filter: function signature mismatch")
+          show_i = next(i for i in range(len(lines) - len(show_start) + 1)
+                        if lines[i:i + len(show_start)] == show_start)
+          lines[show_i + len(show_start):show_i + len(show_start)] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab + "if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {",
+              tab * 2 + "m_cache_vma(m, vma);",
+              tab * 2 + "return 0;",
+              tab + "}",
+              "#endif"
+          ]
+
+          pagemap_fn = next((i for i, line in enumerate(lines)
+                             if line.startswith("static ssize_t pagemap_read(")), None)
+          if pagemap_fn is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: function not found")
+
+          while_i = next((i for i in range(pagemap_fn, len(lines))
+                          if lines[i].strip() == "while (count && (start_vaddr < end_vaddr)) {"), None)
+          if while_i is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: loop not found")
+
+          end_decl = next((i for i in range(while_i, len(lines))
+                           if lines[i].strip() == "unsigned long end;"), None)
+          if end_decl is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: end variable not found")
+          lines[end_decl + 1:end_decl + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "struct vm_area_struct *vma;",
+              "#endif"
+          ]
+
+          down_read = next((i for i in range(while_i, len(lines))
+                            if lines[i].strip() == "down_read(&mm->mmap_sem);"), None)
+          if down_read is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: mmap lock not found")
+          lines[down_read + 1:down_read + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "vma = find_vma(mm, start_vaddr);",
+              tab * 2 + "if (vma && vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))",
+              tab * 3 + "goto bypass_orig_flow;",
+              "#endif"
+          ]
+
+          walk_call = next((i for i in range(down_read + 1, len(lines))
+                            if lines[i].strip() == "ret = walk_page_range(start_vaddr, end, &pagemap_walk);"), None)
+          if walk_call is None:
+              raise SystemExit("task_mmu SUSFS pagemap filter: page walk call not found")
+          lines[walk_call + 1:walk_call + 1] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              "bypass_orig_flow:",
+              "#endif"
+          ]
+
+          path.write_text("\n".join(lines) + "\n")
+          print("Applied OPPO-specific SUSFS task_mmu.c changes")
+          PYCODE
+
+          python3 - <<'PYADAPT'
+          from pathlib import Path
+
+          tab = chr(9)
+          nl = chr(10)
+          bs = chr(92)
+
+          def insert_once(path, anchor, insertion, label, after=True):
+              p = Path(path)
+              lines = p.read_text().splitlines()
+              matches = [i for i, line in enumerate(lines) if line == anchor]
+              if len(matches) != 1:
+                  raise SystemExit(f"{label}: expected one anchor, found {len(matches)}")
+              i = matches[0] + (1 if after else 0)
+              lines[i:i] = insertion
+              p.write_text(nl.join(lines) + nl)
+
+          # Add SUSFS declarations around ColorOS's vendor-specific include block.
+          insert_once(
+              "fs/namespace.c",
+              "#include <linux/sched/task.h>",
+              [
+                  "#ifdef CONFIG_KSU_SUSFS",
+                  "#include <linux/susfs_def.h>",
+                  "#endif // #ifdef CONFIG_KSU_SUSFS"
+              ],
+              "namespace SUSFS header"
+          )
+          insert_once(
+              "fs/namespace.c",
+              "#endif /* CONFIG_OPLUS_SECURE_GUARD*/",
+              [
+                  "",
+                  "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT",
+                  "extern bool susfs_is_current_ksu_domain(void);",
+                  "extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;",
+                  "",
+                  "#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */",
+                  "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
+              ],
+              "namespace SUSFS mount declarations"
+          )
+
+          # Adapt the inotify body without replacing OPPO's mask/ignored-mask format.
+          p = Path("fs/notify/fdinfo.c")
+          lines = p.read_text().splitlines()
+          fn = next((i for i, line in enumerate(lines)
+                     if line.startswith("static void inotify_fdinfo(")), None)
+          if fn is None:
+              raise SystemExit("fdinfo SUSFS adapter: inotify_fdinfo not found")
+          body = next((i for i in range(fn, len(lines))
+                       if lines[i] == tab + "if (inode) {"), None)
+          if body is None:
+              raise SystemExit("fdinfo SUSFS adapter: inotify inode branch not found")
+          if any("susfs_is_inode_sus_kstat" in line for line in lines[body:body+70]):
+              raise SystemExit("fdinfo SUSFS adapter already appears to be applied")
+
+          injected = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              tab*2 + "if (susfs_is_current_app_uid()) {",
+              tab*3 + "bool is_fuse = false;",
+              tab*3 + "if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {",
+              tab*4 + "unsigned long ino = inode->i_ino;",
+              tab*4 + "dev_t dev = inode->i_sb->s_dev;",
+              tab*4 + "susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);",
+              tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
+              tab*5 + "inode_mark->wd, ino, dev,",
+              tab*5 + "(mark->mask & IN_ALL_EVENTS));",
+              tab*4 + "show_mark_fhandle(m, inode);",
+              tab*4 + "seq_putc(m, '" + bs + "n');",
+              tab*4 + "iput(inode);",
+              tab*4 + "return;",
+              tab*3 + "}",
+              tab*2 + "}",
+              "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT",
+              tab*2 + "if (likely(susfs_is_current_proc_umounted())) {",
+              tab*3 + "struct mount *mnt = real_mount(file->f_path.mnt);",
+              tab*3 + "if (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {",
+              tab*4 + "struct path path;",
+              tab*4 + "char *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);",
+              tab*4 + "char *dpath;",
+              tab*4 + "if (!pathname) {",
+              tab*5 + "goto orig_flow;",
+              tab*4 + "}",
+              tab*4 + "dpath = d_path(&file->f_path, pathname, PAGE_SIZE);",
+              tab*4 + "if (IS_ERR_OR_NULL(dpath)) {",
+              tab*5 + "goto out_kfree;",
+              tab*4 + "}",
+              tab*4 + "if (kern_path(dpath, 0, &path)) {",
+              tab*5 + "goto out_kfree;",
+              tab*4 + "}",
+              tab*4 + "if (!d_backing_inode(path.dentry)) {",
+              tab*5 + "goto out_path_put;",
+              tab*4 + "}",
+              tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
+              tab*5 + "inode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,",
+              tab*5 + "(mark->mask & IN_ALL_EVENTS));",
+              tab*4 + "show_mark_fhandle(m, d_backing_inode(path.dentry));",
+              tab*4 + "seq_putc(m, '" + bs + "n');",
+              tab*4 + "path_put(&path);",
+              tab*4 + "kfree(pathname);",
+              tab*4 + "iput(inode);",
+              tab*4 + "return;",
+              "out_path_put:",
+              tab*4 + "path_put(&path);",
+              "out_kfree:",
+              tab*4 + "kfree(pathname);",
+              tab*3 + "}",
+              tab*2 + "}",
+              "orig_flow: ;",
+              "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
+          ]
+          lines[body + 1:body + 1] = injected
+          p.write_text(nl.join(lines) + nl)
+          adapted = p.read_text()
+          required = [
+              "static void inotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)",
+              "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)",
+              "void (*show)(struct seq_file *m,",
+              "show(m, mark, f);",
+              "orig_flow: ;"
+          ]
+          missing = [item for item in required if item not in adapted]
+          if missing:
+              raise SystemExit("fdinfo adapter verification failed: " + ", ".join(missing))
+          if "inotify_mark_user_mask(mark)" in adapted:
+              raise SystemExit("fdinfo adapter still uses unavailable inotify_mark_user_mask()")
+          print("Verified OPPO-compatible fdinfo callbacks, masks, and goto label")
+          print("Applied OPPO namespace.c and fdinfo.c SUSFS adapters")
+          PYADAPT
+
+          cp fs/proc/task_mmu.c ../../report/susfs/task_mmu.c
+          grep -q 'SUSFS_IS_INODE_OPEN_REDIRECT' fs/proc/task_mmu.c
+          grep -q 'SUSFS_IS_INODE_SUS_MAP' fs/proc/task_mmu.c
+          grep -q 'susfs_sus_kstat_spoof_show_map_vma' fs/proc/task_mmu.c
+          # Match the complete symbol name: SukiSU Nova exposes
+          # ksu_hide_setprocattr_inline(), not the external ksu_hide_setprocattr().
+          # A substring grep mistakes the inline helper for an exported symbol
+          # and injects an undefined call into security/selinux/hooks.c.
+          python3 - "$HOOKS" <<'PYHOOKFIX'
+          import sys
+          from pathlib import Path
+
+          p = Path(sys.argv[1])
+          s = p.read_text()
+          old = 'if grep -rq --include="*.c" --include="*.h" "ksu_hide_setprocattr" "drivers/kernelsu/" >/dev/null 2>&1; then'
+          new = 'if false; then # SukiSU Nova has no exported ksu_hide_setprocattr() symbol'
+          if s.count(old) != 1:
+              raise SystemExit(f"Expected exactly one selinux_hide symbol check, found {s.count(old)}")
+          p.write_text(s.replace(old, new))
+          PYHOOKFIX
+
+          bash "$HOOKS" 2>&1 | tee ../../report/susfs/inline-hooks.log
+          if grep -Fq 'ksu_hide_setprocattr(' security/selinux/hooks.c; then
+            echo 'Unexpected call to unavailable ksu_hide_setprocattr() was injected' >&2
+            exit 1
+          fi
+          if grep -Fq 'ksu_hide_setprocattr(' ../../report/susfs/susfs-integration.patch; then
+            echo 'SUSFS integration patch contains an unavailable SELinux hook call' >&2
+            exit 1
+          fi
+
+
+          # The upstream inline-hook script creates a tab-only blank line in read_write.c.
+          # Normalize whitespace-only lines before the repository diff check.
+          python3 - <<'PYTRIM'
+          from pathlib import Path
+          p = Path("fs/read_write.c")
+          lines = p.read_text().splitlines()
+          p.write_text("\n".join("" if not line.strip() else line for line in lines) + "\n")
+          PYTRIM
+
+          echo "===== VERIFY REQUIRED HOOKS ====="
+          for spec in "fs/exec.c:ksu_handle_execveat_sucompat" "fs/open.c:ksu_handle_faccessat" "fs/stat.c:ksu_handle_stat" "fs/stat.c:ksu_handle_vfs_fstat" "fs/read_write.c:ksu_handle_sys_read" "drivers/input/input.c:ksu_handle_input_handle_event" "kernel/reboot.c:ksu_handle_sys_reboot" "kernel/sys.c:ksu_handle_setresuid"; do
+            file="${spec%%:*}"
+            symbol="${spec#*:}"
+            if ! grep -Fq "$symbol" "$file"; then
+              echo "Missing inline hook: $symbol in $file" >&2
+              exit 1
+            fi
+          done
+
+          for symbol in ksu_handle_execveat_sucompat ksu_handle_faccessat ksu_handle_stat ksu_handle_vfs_fstat ksu_handle_sys_read ksu_handle_input_handle_event ksu_handle_sys_reboot ksu_handle_setresuid; do
+            if ! grep -Rqs --include="*.c" --include="*.h" "$symbol" KernelSU/kernel; then
+              echo "SukiSU API not found: $symbol" >&2
+              exit 1
+            fi
+          done
+
+          grep -q '^#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          git diff --check
+          git diff --stat > ../../report/susfs/diff-stat.txt
+          git diff --binary > ../../report/susfs/susfs-integration.patch
+          cp include/linux/susfs.h ../../report/susfs/susfs.h
+          echo 'SUSFS v2.4.0 source and OPPO task_mmu hooks integrated; full kernel link still pending.' > ../../report/susfs/INTEGRATION_STATUS.txt
+
       - name: Configure kernel
         run: |
           clang --version | tee report/compiler.txt
@@ -185,14 +649,15 @@ jobs:
             --set-str SYSTEM_TRUSTED_KEYS "$PWD/certs/oppo-stock-module-cert.pem"
           scripts/config --file out/.config \
             --enable KSU \
-            --enable KSU_TAMPER_SYSCALL_TABLE \
+            --disable KSU_TAMPER_SYSCALL_TABLE \
+            --enable KSU_SUSFS \
+            --enable KSU_SUSFS_INLINE_HOOK \
             --enable KSU_LSM_SECURITY_HOOKS \
             --disable KSU_HACK_ARM64_BRANCH_LINK \
             --disable KSU_DISABLE_32BIT_HOOKS \
             --disable KSU_FEATURE_ADBROOT \
             --disable KSU_SHELL_HAS_SU_ALWAYS \
             --disable KPM \
-            --disable KSU_SUSFS \
             --disable KSU_DEBUG \
             --disable KSU_DISABLE_MANAGER \
             --disable KSU_DISABLE_POLICY
@@ -218,11 +683,11 @@ jobs:
           if lost:
               raise SystemExit(1)
           EOF
-          for opt in KSU KSU_TAMPER_SYSCALL_TABLE KSU_LSM_SECURITY_HOOKS KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
+          for opt in KSU KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_LSM_SECURITY_HOOKS KPROBES KRETPROBES KALLSYMS KALLSYMS_ALL EXT4_FS HYBRIDSWAP HYBRIDSWAP_CORE HYBRIDSWAP_SWAPD CFI_CLANG LTO_CLANG MODVERSIONS MODULE_SIG_FORCE; do
             grep -qx "CONFIG_${opt}=y" out/.config
           done
 
-          if grep -Eq '^CONFIG_(KPM|KSU_SUSFS|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_HACK_ARM64_BRANCH_LINK|KSU_DISABLE_32BIT_HOOKS|KSU_FEATURE_ADBROOT|KSU_SHELL_HAS_SU_ALWAYS)=[ym]$' out/.config; then
+          if grep -Eq '^CONFIG_(KPM|KSU_TAMPER_SYSCALL_TABLE|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_HACK_ARM64_BRANCH_LINK|KSU_DISABLE_32BIT_HOOKS|KSU_FEATURE_ADBROOT|KSU_SHELL_HAS_SU_ALWAYS)=[ym]$' out/.config; then
             echo 'Unexpected feature enabled in config' >&2
             exit 1
           fi
@@ -241,10 +706,12 @@ jobs:
           {
             make -j"$(nproc)" "${args[@]}" prepare scripts
             make -j"$(nproc)" "${args[@]}" security/selinux/
+            make -j"$(nproc)" "${args[@]}" fs/susfs.o
             make -j"$(nproc)" "${args[@]}" drivers/kernelsu/ksu.o
+            test -s out/fs/susfs.o
             test -s out/drivers/kernelsu/ksu.o
           } 2>&1 | tee ../../report/sukisu-compile-check.log
-          echo 'Component compiled; full link and runtime compatibility still unverified.' > ../../report/PREFLIGHT_STATUS.txt
+          echo 'SUSFS and SukiSU objects compiled; full link and runtime compatibility still unverified.' > ../../report/PREFLIGHT_STATUS.txt
 
       - name: Build SukiSU Nova kernel
         id: build
@@ -260,13 +727,38 @@ jobs:
             STRIP=llvm-strip \
             CLANG_TRIPLE=aarch64-linux-gnu- \
             CROSS_COMPILE=aarch64-linux-androidkernel- \
-            Image modules \
+            Image.gz-dtb modules \
             2>&1 | tee ../../report/build.log
           cp out/Module.symvers ../../report/
-          cp out/arch/arm64/boot/Image ../../report/
-          sha256sum ../../report/Image > ../../report/kernel_sha256.txt
+          cp out/arch/arm64/boot/Image.gz-dtb ../../report/
+          sha256sum ../../report/Image.gz-dtb > ../../report/kernel_sha256.txt
+          python3 - <<'PYIMAGE'
+          from pathlib import Path
+          import zlib
+
+          image = Path("../../report/Image.gz-dtb").read_bytes()
+          dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          dec.decompress(image)
+          if not dec.eof:
+              raise SystemExit("Image.gz-dtb: gzip kernel stream is incomplete")
+          dtb = dec.unused_data
+          if len(dtb) < 40 or dtb[:4] != bytes.fromhex("d00dfeed"):
+              raise SystemExit("Image.gz-dtb: expected appended FDT/DTB magic 0xd00dfeed")
+          total = len(image)
+          kernel_gzip = total - len(dtb)
+          Path("../../report/kernel-image-layout.txt").write_text(
+              f"format=Image.gz-dtb\\n"
+              f"total_bytes={total}\\n"
+              f"gzip_kernel_bytes={kernel_gzip}\\n"
+              f"appended_dtb_bytes={len(dtb)}\\n"
+              f"dtb_magic={dtb[:4].hex()}\\n"
+          )
+          PYIMAGE
+          file ../../report/Image.gz-dtb | tee ../../report/kernel-image-file.txt
           llvm-nm out/vmlinux > /tmp/a56-vmlinux-symbols.txt
-          grep -Ei '[[:space:]]ksu_' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-symbols.txt
+          grep -Ei '[[:space:]](ksu_|susfs_)' /tmp/a56-vmlinux-symbols.txt > ../../report/sukisu-susfs-symbols.txt
+          grep -E '^CONFIG_KSU_SUSFS(_[A-Z0-9_]+)?=y$' out/.config > ../../report/susfs-config.txt
+          grep -E '^#define SUSFS_VERSION' include/linux/susfs.h > ../../report/susfs-version.txt
           rm /tmp/a56-vmlinux-symbols.txt
 
       - name: Verify vendor driver ABI
@@ -321,7 +813,7 @@ jobs:
 
       - name: Mark successful ABI check
         run: |
-          echo 'Kernel built; ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
+          echo 'Image.gz-dtb built; appended MT6833 DTB and ABI CRC check passed. Not tested on hardware. Not a flashable boot image.' > report/BUILD_STATUS.txt
 
       - name: Compiler cache statistics
         if: always()

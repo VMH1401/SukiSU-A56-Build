@@ -911,3 +911,5 @@ jobs:
           name: A56-SukiSU-V53-Report
           path: report/
           retention-days: 7
+
+# Rebuild trigger: refresh SukiSU V5.3 report artifact; no build behavior change.

@@ -200,10 +200,30 @@ jobs:
 
           # The upstream 4.14 patch assumes the generic smaps implementation.
           # OPPO's 4.14.186 task_mmu.c has a vendor-specific show_smap() path.
-          # Exclude only that file from the generic patch and adapt it below.
-          echo "===== SUSFS CORE PATCH DRY RUN (excluding vendor task_mmu.c) ====="
-          patch --dry-run --batch -p1 --exclude=fs/proc/task_mmu.c < "$PATCH" 2>&1 | tee ../../report/susfs/core-dry-run.log
-          patch --batch -p1 --exclude=fs/proc/task_mmu.c < "$PATCH" 2>&1 | tee ../../report/susfs/core-apply.log
+          # Remove exactly that one file's diff block; retain every other hunk.
+          python3 - "$PATCH" /tmp/susfs-patches-oppo-4.14.patch <<'PYFILTER'
+          import re
+          import sys
+          from pathlib import Path
+
+          source = Path(sys.argv[1]).read_text()
+          blocks = re.split(r"(?=^diff --git )", source, flags=re.M)
+          target = [b for b in blocks if b.startswith("diff --git a/fs/proc/task_mmu.c ")]
+          if len(target) != 1:
+              raise SystemExit(f"Expected one task_mmu diff block, found {len(target)}")
+          filtered = [b for b in blocks if not b.startswith("diff --git a/fs/proc/task_mmu.c ")]
+          out = "".join(filtered)
+          if "diff --git a/fs/proc/task_mmu.c " in out:
+              raise SystemExit("task_mmu diff block was not removed")
+          if not out.startswith("diff --git "):
+              raise SystemExit("Filtered SUSFS patch is empty or malformed")
+          Path(sys.argv[2]).write_text(out)
+          print(f"Filtered patch: removed {len(target[0].splitlines())} task_mmu diff lines; kept {len(filtered)} file blocks")
+          PYFILTER
+
+          echo "===== SUSFS CORE PATCH DRY RUN (vendor task_mmu handled separately) ====="
+          patch --dry-run --batch -p1 < /tmp/susfs-patches-oppo-4.14.patch 2>&1 | tee ../../report/susfs/core-dry-run.log
+          patch --batch -p1 < /tmp/susfs-patches-oppo-4.14.patch 2>&1 | tee ../../report/susfs/core-apply.log
 
           echo "===== ADAPT SUSFS task_mmu.c FOR OPPO 4.14.186 ====="
           python3 - <<'PYCODE'

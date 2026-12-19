@@ -454,6 +454,10 @@ jobs:
           python3 - <<'PYADAPT'
           from pathlib import Path
 
+          tab = chr(9)
+          nl = chr(10)
+          bs = chr(92)
+
           def insert_once(path, anchor, insertion, label, after=True):
               p = Path(path)
               lines = p.read_text().splitlines()
@@ -462,10 +466,9 @@ jobs:
                   raise SystemExit(f"{label}: expected one anchor, found {len(matches)}")
               i = matches[0] + (1 if after else 0)
               lines[i:i] = insertion
-              p.write_text("\\n".join(lines) + "\\n")
+              p.write_text(nl.join(lines) + nl)
 
-          # The first generic namespace.c hunk misses only because ColorOS
-          # inserts its secure-guard include block after internal.h.
+          # Add SUSFS declarations around ColorOS's vendor-specific include block.
           insert_once(
               "fs/namespace.c",
               "#include <linux/sched/task.h>",
@@ -491,8 +494,7 @@ jobs:
               "namespace SUSFS mount declarations"
           )
 
-          # Keep OPPO's fdinfo mask formatting, but insert the SUSFS checks
-          # before its original inotify output path.
+          # Adapt the inotify body without replacing OPPO's mask/ignored-mask format.
           p = Path("fs/notify/fdinfo.c")
           lines = p.read_text().splitlines()
           fn = next((i for i, line in enumerate(lines)
@@ -500,69 +502,70 @@ jobs:
           if fn is None:
               raise SystemExit("fdinfo SUSFS adapter: inotify_fdinfo not found")
           body = next((i for i in range(fn, len(lines))
-                       if lines[i] == "\\tif (inode) {"), None)
+                       if lines[i] == tab + "if (inode) {"), None)
           if body is None:
               raise SystemExit("fdinfo SUSFS adapter: inotify inode branch not found")
           if any("susfs_is_inode_sus_kstat" in line for line in lines[body:body+70]):
               raise SystemExit("fdinfo SUSFS adapter already appears to be applied")
+
           injected = [
               "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
-              "\\t\\tif (susfs_is_current_app_uid()) {",
-              "\\t\\t\\tbool is_fuse = false;",
-              "\\t\\t\\tif (susfs_is_inode_sus_kstat(inode, &is_fuse)) {",
-              "\\t\\t\\t\\tunsigned long ino = inode->i_ino;",
-              "\\t\\t\\t\\tdev_t dev = inode->i_sb->s_dev;",
-              "\\t\\t\\t\\tsusfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);",
-              "\\t\\t\\t\\tseq_printf(m, \\"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \\",",
-              "\\t\\t\\t\\t\\t\\tinode_mark->wd, ino, dev,",
-              "\\t\\t\\t\\t\\t\\tinotify_mark_user_mask(mark));",
-              "\\t\\t\\t\\tshow_mark_fhandle(m, inode);",
-              "\\t\\t\\t\\tseq_putc(m, '\\\\n');",
-              "\\t\\t\\t\\tiput(inode);",
-              "\\t\\t\\t\\treturn;",
-              "\\t\\t\\t}",
-              "\\t\\t}",
+              tab*2 + "if (susfs_is_current_app_uid()) {",
+              tab*3 + "bool is_fuse = false;",
+              tab*3 + "if (susfs_is_inode_sus_kstat(inode, &is_fuse)) {",
+              tab*4 + "unsigned long ino = inode->i_ino;",
+              tab*4 + "dev_t dev = inode->i_sb->s_dev;",
+              tab*4 + "susfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);",
+              tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
+              tab*5 + "inode_mark->wd, ino, dev,",
+              tab*5 + "inotify_mark_user_mask(mark));",
+              tab*4 + "show_mark_fhandle(m, inode);",
+              tab*4 + "seq_putc(m, '" + bs + "n');",
+              tab*4 + "iput(inode);",
+              tab*4 + "return;",
+              tab*3 + "}",
+              tab*2 + "}",
               "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
               "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT",
-              "\\t\\tif (likely(susfs_is_current_proc_umounted())) {",
-              "\\t\\t\\tstruct mount *mnt = real_mount(file->f_path.mnt);",
-              "\\t\\t\\tif (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {",
-              "\\t\\t\\t\\tstruct path path;",
-              "\\t\\t\\t\\tchar *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);",
-              "\\t\\t\\t\\tchar *dpath;",
-              "\\t\\t\\t\\tif (!pathname) {",
-              "\\t\\t\\t\\t\\tgoto orig_flow;",
-              "\\t\\t\\t\\t}",
-              "\\t\\t\\t\\tdpath = d_path(&file->f_path, pathname, PAGE_SIZE);",
-              "\\t\\t\\t\\tif (IS_ERR_OR_NULL(dpath)) {",
-              "\\t\\t\\t\\t\\tgoto out_kfree;",
-              "\\t\\t\\t\\t}",
-              "\\t\\t\\t\\tif (kern_path(dpath, 0, &path)) {",
-              "\\t\\t\\t\\t\\tgoto out_kfree;",
-              "\\t\\t\\t\\t}",
-              "\\t\\t\\t\\tif (!d_backing_inode(path.dentry)) {",
-              "\\t\\t\\t\\t\\tgoto out_path_put;",
-              "\\t\\t\\t\\t}",
-              "\\t\\t\\t\\tseq_printf(m, \\"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \\",",
-              "\\t\\t\\t\\t\\t\\tinode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,",
-              "\\t\\t\\t\\t\\t\\tinotify_mark_user_mask(mark));",
-              "\\t\\t\\t\\tshow_mark_fhandle(m, d_backing_inode(path.dentry));",
-              "\\t\\t\\t\\tseq_putc(m, '\\\\n');",
-              "\\t\\t\\t\\tpath_put(&path);",
-              "\\t\\t\\t\\tkfree(pathname);",
-              "\\t\\t\\t\\tiput(inode);",
-              "\\t\\t\\t\\treturn;",
+              tab*2 + "if (likely(susfs_is_current_proc_umounted())) {",
+              tab*3 + "struct mount *mnt = real_mount(file->f_path.mnt);",
+              tab*3 + "if (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {",
+              tab*4 + "struct path path;",
+              tab*4 + "char *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);",
+              tab*4 + "char *dpath;",
+              tab*4 + "if (!pathname) {",
+              tab*5 + "goto orig_flow;",
+              tab*4 + "}",
+              tab*4 + "dpath = d_path(&file->f_path, pathname, PAGE_SIZE);",
+              tab*4 + "if (IS_ERR_OR_NULL(dpath)) {",
+              tab*5 + "goto out_kfree;",
+              tab*4 + "}",
+              tab*4 + "if (kern_path(dpath, 0, &path)) {",
+              tab*5 + "goto out_kfree;",
+              tab*4 + "}",
+              tab*4 + "if (!d_backing_inode(path.dentry)) {",
+              tab*5 + "goto out_path_put;",
+              tab*4 + "}",
+              tab*4 + 'seq_printf(m, "inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 ",',
+              tab*5 + "inode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,",
+              tab*5 + "inotify_mark_user_mask(mark));",
+              tab*4 + "show_mark_fhandle(m, d_backing_inode(path.dentry));",
+              tab*4 + "seq_putc(m, '" + bs + "n');",
+              tab*4 + "path_put(&path);",
+              tab*4 + "kfree(pathname);",
+              tab*4 + "iput(inode);",
+              tab*4 + "return;",
               "out_path_put:",
-              "\\t\\t\\t\\tpath_put(&path);",
+              tab*4 + "path_put(&path);",
               "out_kfree:",
-              "\\t\\t\\t\\tkfree(pathname);",
-              "\\t\\t\\t}",
-              "\\t\\t}",
+              tab*4 + "kfree(pathname);",
+              tab*3 + "}",
+              tab*2 + "}",
               "orig_flow:",
               "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
           ]
           lines[body + 1:body + 1] = injected
-          p.write_text("\\n".join(lines) + "\\n")
+          p.write_text(nl.join(lines) + nl)
           print("Applied OPPO namespace.c and fdinfo.c SUSFS adapters")
           PYADAPT
 

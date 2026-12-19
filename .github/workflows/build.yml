@@ -2,6 +2,9 @@ name: OPPO A56 SukiSU Nova Build v5.3 (builtin-new)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - susfs-4.14-v2.4.0
 
 permissions:
   contents: read

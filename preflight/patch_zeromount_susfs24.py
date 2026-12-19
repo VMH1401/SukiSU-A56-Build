@@ -81,19 +81,19 @@ pub struct StSusfsSusKstat {
 }
 """,
         """// SUSFS v2.4.0 KSTAT_SPOOF_* bits from include/linux/susfs_def.h.
-const KSTAT_SPOOF_INO: i32 = 1 << 0;
-const KSTAT_SPOOF_DEV: i32 = 1 << 1;
-const KSTAT_SPOOF_NLINK: i32 = 1 << 2;
-const KSTAT_SPOOF_SIZE: i32 = 1 << 3;
-const KSTAT_SPOOF_ATIME_TV_SEC: i32 = 1 << 4;
-const KSTAT_SPOOF_ATIME_TV_NSEC: i32 = 1 << 5;
-const KSTAT_SPOOF_MTIME_TV_SEC: i32 = 1 << 6;
-const KSTAT_SPOOF_MTIME_TV_NSEC: i32 = 1 << 7;
-const KSTAT_SPOOF_CTIME_TV_SEC: i32 = 1 << 8;
-const KSTAT_SPOOF_CTIME_TV_NSEC: i32 = 1 << 9;
-const KSTAT_SPOOF_BLOCKS: i32 = 1 << 10;
-const KSTAT_SPOOF_BLKSIZE: i32 = 1 << 11;
-const KSTAT_SPOOF_ALL: i32 = (1 << 12) - 1;
+pub(super) const KSTAT_SPOOF_INO: i32 = 1 << 0;
+pub(super) const KSTAT_SPOOF_DEV: i32 = 1 << 1;
+pub(super) const KSTAT_SPOOF_NLINK: i32 = 1 << 2;
+pub(super) const KSTAT_SPOOF_SIZE: i32 = 1 << 3;
+pub(super) const KSTAT_SPOOF_ATIME_TV_SEC: i32 = 1 << 4;
+pub(super) const KSTAT_SPOOF_ATIME_TV_NSEC: i32 = 1 << 5;
+pub(super) const KSTAT_SPOOF_MTIME_TV_SEC: i32 = 1 << 6;
+pub(super) const KSTAT_SPOOF_MTIME_TV_NSEC: i32 = 1 << 7;
+pub(super) const KSTAT_SPOOF_CTIME_TV_SEC: i32 = 1 << 8;
+pub(super) const KSTAT_SPOOF_CTIME_TV_NSEC: i32 = 1 << 9;
+pub(super) const KSTAT_SPOOF_BLOCKS: i32 = 1 << 10;
+pub(super) const KSTAT_SPOOF_BLKSIZE: i32 = 1 << 11;
+pub(super) const KSTAT_SPOOF_ALL: i32 = (1 << 12) - 1;
 
 /// add_sus_kstat / update_sus_kstat / add_sus_kstat_statically
 /// Matches SUSFS v2.4.0 include/linux/susfs_def.h on AArch64 LP64.

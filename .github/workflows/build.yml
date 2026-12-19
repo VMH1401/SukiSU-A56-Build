@@ -204,123 +204,144 @@ jobs:
 
           echo "===== ADAPT SUSFS task_mmu.c FOR OPPO 4.14.186 ====="
           python3 - <<'PYCODE'
-          import re
           from pathlib import Path
 
           path = Path("fs/proc/task_mmu.c")
-          source = path.read_text()
+          lines = path.read_text().splitlines()
+          tab = chr(9)
+          slash = chr(92)
 
-          def replace_once(old: str, new: str, label: str) -> None:
-              global source
-              count = source.count(old)
-              if count != 1:
-                  raise SystemExit(f"{label}: expected exactly one match, found {count}")
-              source = source.replace(old, new, 1)
+          def replace_lines(old, new, label):
+              global lines
+              matches = [i for i in range(len(lines) - len(old) + 1)
+                         if lines[i:i + len(old)] == old]
+              if len(matches) != 1:
+                  raise SystemExit(f"{label}: expected one exact match, found {len(matches)}")
+              i = matches[0]
+              lines = lines[:i] + new + lines[i + len(old):]
 
-          replace_once(
-              "#include <linux/mm_inline.h>\\n\\n#include <asm/elf.h>",
-              "#include <linux/mm_inline.h>\\n"
-              "#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)\\n"
-              "#include <linux/susfs_def.h>\\n"
-              "#endif\\n\\n"
-              "#include <asm/elf.h>",
+          replace_lines(
+              ["#include <linux/mm_inline.h>", "", "#include <asm/elf.h>"],
+              [
+                  "#include <linux/mm_inline.h>",
+                  "#if defined(CONFIG_KSU_SUSFS_SUS_KSTAT) || defined(CONFIG_KSU_SUSFS_SUS_MAP) || defined(CONFIG_KSU_SUSFS_OPEN_REDIRECT)",
+                  "#include <linux/susfs_def.h>",
+                  "#endif",
+                  "",
+                  "#include <asm/elf.h>"
+              ],
               "task_mmu SUSFS header"
           )
 
-          replace_once(
-              "\\t\\t   MAJOR(dev), MINOR(dev), ino);\\n}\\n\\nstatic void\\nshow_map_vma",
-              "\\t\\t   MAJOR(dev), MINOR(dev), ino);\\n}\\n\\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\\n"
-              "extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);\\n"
-              "#endif\\n"
-              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\\n"
-              "extern struct srcu_struct susfs_srcu_open_redirect;\\n"
-              "extern int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);\\n"
-              "#endif\\n\\n"
-              "static void\\nshow_map_vma",
+          replace_lines(
+              [
+                  tab * 2 + "   MAJOR(dev), MINOR(dev), ino);",
+                  "}",
+                  "",
+                  "static void",
+                  "show_map_vma"
+              ],
+              [
+                  tab * 2 + "   MAJOR(dev), MINOR(dev), ino);",
+                  "}",
+                  "",
+                  "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+                  "extern void susfs_sus_kstat_spoof_show_map_vma(struct inode *inode, dev_t *out_dev, unsigned long *out_ino);",
+                  "#endif",
+                  "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT",
+                  "extern struct srcu_struct susfs_srcu_open_redirect;",
+                  "extern int susfs_open_redirect_spoof_show_map_vma_srcu(struct inode *inode, unsigned long *out_ino, dev_t *out_dev, char **out_spoofed_name);",
+                  "#endif",
+                  "",
+                  "static void",
+                  "show_map_vma"
+              ],
               "task_mmu SUSFS declarations"
           )
 
-          old_map_block = (
-              "\\tif (file) {\\n"
-              "\\t\\tstruct inode *inode = file_inode(vma->vm_file);\\n"
-              "\\t\\tdev = inode->i_sb->s_dev;\\n"
-              "\\t\\tino = inode->i_ino;\\n"
-              "\\t\\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\\n"
-              "\\t}"
-          )
-          new_map_block = (
-              "\\tif (file) {\\n"
-              "\\t\\tstruct inode *inode = file_inode(vma->vm_file);\\n"
-              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT\\n"
-              "\\t\\tif (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {\\n"
-              "\\t\\t\\tchar *spoofed_redirected_name = NULL;\\n"
-              "\\t\\t\\tint srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);\\n"
-              "\\t\\t\\tint ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev, &spoofed_redirected_name);\\n"
-              "\\t\\t\\tif (!ret) {\\n"
-              "\\t\\t\\t\\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\\n"
-              "\\t\\t\\t\\tstart = vma->vm_start;\\n"
-              "\\t\\t\\t\\tend = vma->vm_end;\\n"
-              "\\t\\t\\t\\tshow_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);\\n"
-              "\\t\\t\\t\\tseq_pad(m, ' ');\\n"
-              "\\t\\t\\t\\tif (spoofed_redirected_name)\\n"
-              "\\t\\t\\t\\t\\tseq_puts(m, spoofed_redirected_name);\\n"
-              "\\t\\t\\t\\tseq_putc(m, '\\\\n');\\n"
-              "\\t\\t\\t\\tsrcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);\\n"
-              "\\t\\t\\t\\treturn;\\n"
-              "\\t\\t\\t}\\n"
-              "\\t\\t\\tsrcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);\\n"
-              "\\t\\t}\\n"
-              "#endif\\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
-              "\\t\\tif (SUSFS_IS_INODE_SUS_MAP(inode))\\n"
-              "\\t\\t\\treturn;\\n"
-              "#endif\\n"
-              "\\t\\tdev = inode->i_sb->s_dev;\\n"
-              "\\t\\tino = inode->i_ino;\\n"
-              "\\t\\tpgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;\\n"
-              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT\\n"
-              "\\t\\tsusfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);\\n"
-              "#endif\\n"
-              "\\t}"
-          )
-          replace_once(old_map_block, new_map_block, "task_mmu SUSFS map display")
+          old_map = [
+              tab + "if (file) {",
+              tab * 2 + "struct inode *inode = file_inode(vma->vm_file);",
+              tab * 2 + "dev = inode->i_sb->s_dev;",
+              tab * 2 + "ino = inode->i_ino;",
+              tab * 2 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              tab + "}"
+          ]
+          new_map = [
+              tab + "if (file) {",
+              tab * 2 + "struct inode *inode = file_inode(vma->vm_file);",
+              "#ifdef CONFIG_KSU_SUSFS_OPEN_REDIRECT",
+              tab * 2 + "if (SUSFS_IS_INODE_OPEN_REDIRECT(inode)) {",
+              tab * 3 + "char *spoofed_redirected_name = NULL;",
+              tab * 3 + "int srcu_idx = srcu_read_lock(&susfs_srcu_open_redirect);",
+              tab * 3 + "int ret = susfs_open_redirect_spoof_show_map_vma_srcu(inode, &ino, &dev, &spoofed_redirected_name);",
+              tab * 3 + "if (!ret) {",
+              tab * 4 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              tab * 4 + "start = vma->vm_start;",
+              tab * 4 + "end = vma->vm_end;",
+              tab * 4 + "show_vma_header_prefix(m, start, end, flags, pgoff, dev, ino);",
+              tab * 4 + "seq_pad(m, ' ');",
+              tab * 4 + "if (spoofed_redirected_name)",
+              tab * 5 + "seq_puts(m, spoofed_redirected_name);",
+              tab * 4 + "seq_putc(m, '" + slash + "n');",
+              tab * 4 + "srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);",
+              tab * 4 + "return;",
+              tab * 3 + "}",
+              tab * 3 + "srcu_read_unlock(&susfs_srcu_open_redirect, srcu_idx);",
+              tab * 2 + "}",
+              "#endif",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab * 2 + "if (SUSFS_IS_INODE_SUS_MAP(inode))",
+              tab * 3 + "return;",
+              "#endif",
+              tab * 2 + "dev = inode->i_sb->s_dev;",
+              tab * 2 + "ino = inode->i_ino;",
+              tab * 2 + "pgoff = ((loff_t)vma->vm_pgoff) << PAGE_SHIFT;",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              tab * 2 + "susfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);",
+              "#endif",
+              tab + "}"
+          ]
+          replace_lines(old_map, new_map, "task_mmu SUSFS map display")
 
-          smap_stats = re.search(
-              r"static void smap_gather_stats\\(struct vm_area_struct \\*vma,\\n\\s+struct mem_size_stats \\*mss\\)\\n\\{",
-              source
-          )
-          if not smap_stats:
-              raise SystemExit("task_mmu SUSFS smaps statistics: function anchor not found")
-          source = (
-              source[:smap_stats.end()]
-              + "\\n#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
-              + "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))\\n"
-              + "\\t\\treturn;\\n"
-              + "#endif"
-              + source[smap_stats.end():]
-          )
+          stats_start = [
+              "static void smap_gather_stats(struct vm_area_struct *vma,",
+              tab * 3 + "     struct mem_size_stats *mss)",
+              "{"
+          ]
+          if sum(1 for i in range(len(lines) - len(stats_start) + 1)
+                 if lines[i:i + len(stats_start)] == stats_start) != 1:
+              raise SystemExit("task_mmu SUSFS smaps statistics: function signature mismatch")
+          stats_i = next(i for i in range(len(lines) - len(stats_start) + 1)
+                         if lines[i:i + len(stats_start)] == stats_start)
+          lines[stats_i + 3:stats_i + 3] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab + "if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file)))",
+              tab * 2 + "return;",
+              "#endif"
+          ]
 
-          smap_entry = re.search(
-              r"(static int show_smap\\(struct seq_file \\*m, void \\*v\\)\\n"
-              r"\\{\\n\\tstruct vm_area_struct \\*vma = v;\\n"
-              r"\\tstruct mem_size_stats mss;)",
-              source
-          )
-          if not smap_entry:
-              raise SystemExit("task_mmu SUSFS smaps entry filter: function anchor not found")
-          source = (
-              source[:smap_entry.end()]
-              + "\\n#ifdef CONFIG_KSU_SUSFS_SUS_MAP\\n"
-              + "\\tif (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {\\n"
-              + "\\t\\tm_cache_vma(m, vma);\\n"
-              + "\\t\\treturn 0;\\n"
-              + "\\t}\\n"
-              + "#endif"
-              + source[smap_entry.end():]
-          )
+          show_start = [
+              "static int show_smap(struct seq_file *m, void *v)",
+              "{",
+              tab + "struct vm_area_struct *vma = v;",
+              tab + "struct mem_size_stats mss;"
+          ]
+          if sum(1 for i in range(len(lines) - len(show_start) + 1)
+                 if lines[i:i + len(show_start)] == show_start) != 1:
+              raise SystemExit("task_mmu SUSFS smaps entry filter: function signature mismatch")
+          show_i = next(i for i in range(len(lines) - len(show_start) + 1)
+                        if lines[i:i + len(show_start)] == show_start)
+          lines[show_i + len(show_start):show_i + len(show_start)] = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MAP",
+              tab + "if (vma->vm_file && SUSFS_IS_INODE_SUS_MAP(file_inode(vma->vm_file))) {",
+              tab * 2 + "m_cache_vma(m, vma);",
+              tab * 2 + "return 0;",
+              tab + "}",
+              "#endif"
+          ]
 
-          path.write_text(source)
+          path.write_text("\n".join(lines) + "\n")
           print("Applied OPPO-specific SUSFS task_mmu.c changes")
           PYCODE
 

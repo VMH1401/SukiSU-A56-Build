@@ -235,15 +235,16 @@ def port_proc_base(root: Path) -> None:
 
 def port_task_mmu(root: Path) -> None:
     rel = "fs/proc/task_mmu.c"
-    add_include(root, rel, "#include <linux/pkeys.h>\n",
+    add_include(root, rel, "#include <linux/uaccess.h>\n",
                 "#ifdef CONFIG_ZEROMOUNT\n#include <linux/zeromount.h>\n#endif\n")
     def m(part: str) -> str:
         if "zeromount_spoof_mmap_metadata" in part:
             return part
-        return replace_once(part, "\t\tino = inode->i_ino;\n",
-            "\t\tino = inode->i_ino;\n#ifdef CONFIG_ZEROMOUNT\n"
+        anchor = "\t\tsusfs_sus_kstat_spoof_show_map_vma(inode, &dev, &ino);\n#endif\n"
+        return replace_once(part, anchor,
+            anchor + "#ifdef CONFIG_ZEROMOUNT\n"
             "\t\tzeromount_spoof_mmap_metadata(inode, &dev, &ino);\n"
-            "#endif\n", "task_mmu maps hook")
+            "#endif\n", "task_mmu maps hook after SUSFS metadata")
     mutate_function(root, rel, "show_map_vma(struct seq_file *m, struct vm_area_struct *vma)", m)
 
 

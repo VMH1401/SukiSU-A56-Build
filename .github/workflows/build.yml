@@ -206,19 +206,59 @@ jobs:
           import sys
           from pathlib import Path
 
-          source = Path(sys.argv[1]).read_text()
-          blocks = re.split(r"(?=^diff --git )", source, flags=re.M)
-          target = [b for b in blocks if b.startswith("diff --git a/fs/proc/task_mmu.c ")]
-          if len(target) != 1:
-              raise SystemExit(f"Expected one task_mmu diff block, found {len(target)}")
-          filtered = [b for b in blocks if not b.startswith("diff --git a/fs/proc/task_mmu.c ")]
-          out = "".join(filtered)
-          if "diff --git a/fs/proc/task_mmu.c " in out:
-              raise SystemExit("task_mmu diff block was not removed")
-          if not out.startswith("diff --git "):
+          lines = Path(sys.argv[1]).read_text().splitlines(keepends=True)
+          starts = [i for i, line in enumerate(lines) if line.startswith("diff --git ")]
+          if not starts:
+              raise SystemExit("No git diff blocks found in SUSFS patch")
+          starts.append(len(lines))
+          output = []
+          removed = []
+          kept_blocks = 0
+
+          for begin, end in zip(starts, starts[1:]):
+              block = lines[begin:end]
+              header = block[0]
+              if header.startswith("diff --git a/fs/proc/task_mmu.c "):
+                  removed.append("fs/proc/task_mmu.c (vendor adapter)")
+                  continue
+
+              path = header.split(" b/", 1)[1].strip()
+              hunk_starts = [i for i, line in enumerate(block) if line.startswith("@@ ")]
+              if path in ("fs/namespace.c", "fs/notify/fdinfo.c"):
+                  if not hunk_starts:
+                      raise SystemExit(f"{path}: expected patch hunks")
+                  cut = { "fs/namespace.c": {1}, "fs/notify/fdinfo.c": {4} }[path]
+                  for n in sorted(cut):
+                      if n > len(hunk_starts):
+                          raise SystemExit(f"{path}: expected hunk {n}, found {len(hunk_starts)}")
+                      removed.append(f"{path} hunk {n}")
+                  kept = []
+                  cursor = 0
+                  for n, hstart in enumerate(hunk_starts, 1):
+                      hend = hunk_starts[n] if n < len(hunk_starts) else len(block)
+                      if n not in cut:
+                          if cursor < hstart:
+                              kept.extend(block[cursor:hstart])
+                          kept.extend(block[hstart:hend])
+                      cursor = hend
+                  # Keep file header/index metadata, which precedes first hunk.
+                  kept = block[:hunk_starts[0]] + [
+                      line for n, hstart in enumerate(hunk_starts, 1)
+                      if n not in cut
+                      for line in block[hstart:(hunk_starts[n] if n < len(hunk_starts) else len(block))]
+                  ]
+                  output.extend(kept)
+              else:
+                  output.extend(block)
+              kept_blocks += 1
+
+          filtered = "".join(output)
+          if not filtered.startswith("diff --git "):
               raise SystemExit("Filtered SUSFS patch is empty or malformed")
-          Path(sys.argv[2]).write_text(out)
-          print(f"Filtered patch: removed {len(target[0].splitlines())} task_mmu diff lines; kept {len(filtered)} file blocks")
+          if "diff --git a/fs/proc/task_mmu.c " in filtered:
+              raise SystemExit("task_mmu diff block was not removed")
+          Path(sys.argv[2]).write_text(filtered)
+          print(f"Filtered SUSFS patch: kept {kept_blocks} file blocks; manually adapting: {', '.join(removed)}")
           PYFILTER
 
           echo "===== SUSFS CORE PATCH DRY RUN (vendor task_mmu handled separately) ====="
@@ -410,6 +450,121 @@ jobs:
           path.write_text("\n".join(lines) + "\n")
           print("Applied OPPO-specific SUSFS task_mmu.c changes")
           PYCODE
+
+          python3 - <<'PYADAPT'
+          from pathlib import Path
+
+          def insert_once(path, anchor, insertion, label, after=True):
+              p = Path(path)
+              lines = p.read_text().splitlines()
+              matches = [i for i, line in enumerate(lines) if line == anchor]
+              if len(matches) != 1:
+                  raise SystemExit(f"{label}: expected one anchor, found {len(matches)}")
+              i = matches[0] + (1 if after else 0)
+              lines[i:i] = insertion
+              p.write_text("\\n".join(lines) + "\\n")
+
+          # The first generic namespace.c hunk misses only because ColorOS
+          # inserts its secure-guard include block after internal.h.
+          insert_once(
+              "fs/namespace.c",
+              "#include <linux/sched/task.h>",
+              [
+                  "#ifdef CONFIG_KSU_SUSFS",
+                  "#include <linux/susfs_def.h>",
+                  "#endif // #ifdef CONFIG_KSU_SUSFS"
+              ],
+              "namespace SUSFS header"
+          )
+          insert_once(
+              "fs/namespace.c",
+              "#endif /* CONFIG_OPLUS_SECURE_GUARD*/",
+              [
+                  "",
+                  "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT",
+                  "extern bool susfs_is_current_ksu_domain(void);",
+                  "extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;",
+                  "",
+                  "#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */",
+                  "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
+              ],
+              "namespace SUSFS mount declarations"
+          )
+
+          # Keep OPPO's fdinfo mask formatting, but insert the SUSFS checks
+          # before its original inotify output path.
+          p = Path("fs/notify/fdinfo.c")
+          lines = p.read_text().splitlines()
+          fn = next((i for i, line in enumerate(lines)
+                     if line.startswith("static void inotify_fdinfo(")), None)
+          if fn is None:
+              raise SystemExit("fdinfo SUSFS adapter: inotify_fdinfo not found")
+          body = next((i for i in range(fn, len(lines))
+                       if lines[i] == "\\tif (inode) {"), None)
+          if body is None:
+              raise SystemExit("fdinfo SUSFS adapter: inotify inode branch not found")
+          if any("susfs_is_inode_sus_kstat" in line for line in lines[body:body+70]):
+              raise SystemExit("fdinfo SUSFS adapter already appears to be applied")
+          injected = [
+              "#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              "\\t\\tif (susfs_is_current_app_uid()) {",
+              "\\t\\t\\tbool is_fuse = false;",
+              "\\t\\t\\tif (susfs_is_inode_sus_kstat(inode, &is_fuse)) {",
+              "\\t\\t\\t\\tunsigned long ino = inode->i_ino;",
+              "\\t\\t\\t\\tdev_t dev = inode->i_sb->s_dev;",
+              "\\t\\t\\t\\tsusfs_sus_kstat_spoof_inotify_fdinfo(&ino, &dev);",
+              "\\t\\t\\t\\tseq_printf(m, \\"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \\",",
+              "\\t\\t\\t\\t\\t\\tinode_mark->wd, ino, dev,",
+              "\\t\\t\\t\\t\\t\\tinotify_mark_user_mask(mark));",
+              "\\t\\t\\t\\tshow_mark_fhandle(m, inode);",
+              "\\t\\t\\t\\tseq_putc(m, '\\\\n');",
+              "\\t\\t\\t\\tiput(inode);",
+              "\\t\\t\\t\\treturn;",
+              "\\t\\t\\t}",
+              "\\t\\t}",
+              "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT",
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT",
+              "\\t\\tif (likely(susfs_is_current_proc_umounted())) {",
+              "\\t\\t\\tstruct mount *mnt = real_mount(file->f_path.mnt);",
+              "\\t\\t\\tif (mnt->mnt_id >= DEFAULT_KSU_MNT_ID) {",
+              "\\t\\t\\t\\tstruct path path;",
+              "\\t\\t\\t\\tchar *pathname = kmalloc(PAGE_SIZE, GFP_KERNEL);",
+              "\\t\\t\\t\\tchar *dpath;",
+              "\\t\\t\\t\\tif (!pathname) {",
+              "\\t\\t\\t\\t\\tgoto orig_flow;",
+              "\\t\\t\\t\\t}",
+              "\\t\\t\\t\\tdpath = d_path(&file->f_path, pathname, PAGE_SIZE);",
+              "\\t\\t\\t\\tif (IS_ERR_OR_NULL(dpath)) {",
+              "\\t\\t\\t\\t\\tgoto out_kfree;",
+              "\\t\\t\\t\\t}",
+              "\\t\\t\\t\\tif (kern_path(dpath, 0, &path)) {",
+              "\\t\\t\\t\\t\\tgoto out_kfree;",
+              "\\t\\t\\t\\t}",
+              "\\t\\t\\t\\tif (!d_backing_inode(path.dentry)) {",
+              "\\t\\t\\t\\t\\tgoto out_path_put;",
+              "\\t\\t\\t\\t}",
+              "\\t\\t\\t\\tseq_printf(m, \\"inotify wd:%x ino:%lx sdev:%x mask:%x ignored_mask:0 \\",",
+              "\\t\\t\\t\\t\\t\\tinode_mark->wd, d_backing_inode(path.dentry)->i_ino, d_backing_inode(path.dentry)->i_sb->s_dev,",
+              "\\t\\t\\t\\t\\t\\tinotify_mark_user_mask(mark));",
+              "\\t\\t\\t\\tshow_mark_fhandle(m, d_backing_inode(path.dentry));",
+              "\\t\\t\\t\\tseq_putc(m, '\\\\n');",
+              "\\t\\t\\t\\tpath_put(&path);",
+              "\\t\\t\\t\\tkfree(pathname);",
+              "\\t\\t\\t\\tiput(inode);",
+              "\\t\\t\\t\\treturn;",
+              "out_path_put:",
+              "\\t\\t\\t\\tpath_put(&path);",
+              "out_kfree:",
+              "\\t\\t\\t\\tkfree(pathname);",
+              "\\t\\t\\t}",
+              "\\t\\t}",
+              "orig_flow:",
+              "#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT"
+          ]
+          lines[body + 1:body + 1] = injected
+          p.write_text("\\n".join(lines) + "\\n")
+          print("Applied OPPO namespace.c and fdinfo.c SUSFS adapters")
+          PYADAPT
 
           cp fs/proc/task_mmu.c ../../report/susfs/task_mmu.c
           grep -q 'SUSFS_IS_INODE_OPEN_REDIRECT' fs/proc/task_mmu.c
